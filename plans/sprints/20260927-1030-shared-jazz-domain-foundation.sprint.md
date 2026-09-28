@@ -1,6 +1,6 @@
 # Sprint: Shared Jazz domain foundation
 
-> **Status**: Approved
+> **Status**: Done
 > **Slug**: shared-jazz-domain-foundation
 > **Created**: 2026-09-27 10:30
 > **Updated**: 2026-09-28 11:39
