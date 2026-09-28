@@ -1,9 +1,9 @@
 # Sprint: Local-to-shared Jazz transition
 
-> **Status**: Approved
+> **Status**: Done
 > **Slug**: local-to-shared-jazz-transition
 > **Created**: 2026-09-28 12:03
-> **Updated**: 2026-09-28 12:51
+> **Updated**: 2026-09-28 13:15
 > **Source PRD**: none; follow-up from the accepted Shared Jazz domain foundation residual boundary
 > **Source Spec**: `docs/spec.md`
 > **Backlog Schema**: 2
