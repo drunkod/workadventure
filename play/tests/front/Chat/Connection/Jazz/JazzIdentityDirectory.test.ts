@@ -9,6 +9,7 @@ import {
 import {
     JazzLegacyPointerClaim,
     JazzRoomDirectoryEntry,
+    JazzRoomTransition,
     WorkAdventureJazzAccount,
 } from "../../../../../src/front/Chat/Connection/Jazz/JazzSchemas";
 
@@ -64,10 +65,12 @@ describe("Shared Jazz identity and room directory schema", () => {
             resolve: {
                 root: {
                     roomDirectory: true,
+                    roomTransitions: true,
                 },
             },
         });
         expect(migrated.root.roomDirectory).toBeDefined();
+        expect(migrated.root.roomTransitions).toBeDefined();
     });
 
     it("creates a private account root and keeps raw world keys distinct", async () => {
@@ -78,14 +81,17 @@ describe("Shared Jazz identity and room directory schema", () => {
             resolve: {
                 root: {
                     roomDirectory: true,
+                    roomTransitions: true,
                 },
             },
         });
 
         expect(account.$jazz.id).toMatch(/^co_z/);
         expect(loaded.root.roomDirectory).toBeDefined();
+        expect(loaded.root.roomTransitions).toBeDefined();
         expectPrivateOwner(loaded.root.$jazz.owner, account.$jazz.id);
         expectPrivateOwner(loaded.root.roomDirectory.$jazz.owner, account.$jazz.id);
+        expectPrivateOwner(loaded.root.roomTransitions.$jazz.owner, account.$jazz.id);
 
         const firstWorld = "https://play.workadventure.localhost/_/global/a:b";
         const secondWorld = "https://play.workadventure.localhost/_/global/a/b";
@@ -250,6 +256,68 @@ describe("Shared Jazz identity and room directory schema", () => {
         ]);
 
         expect(first.$jazz.id).toBe(second.$jazz.id);
+    });
+
+    it("stores account-private transition and directory cutover provenance", async () => {
+        const transitionWorldKey = "https://play.workadventure.localhost/_/global/transition-world";
+        const account = await createJazzTestAccount({
+            AccountSchema: WorkAdventureJazzAccount,
+        });
+        const loaded = await account.$jazz.ensureLoaded({
+            resolve: {
+                root: {
+                    roomDirectory: true,
+                    roomTransitions: true,
+                },
+            },
+        });
+        const transition = JazzRoomTransition.create(
+            {
+                schemaVersion: 1,
+                worldKeyVersion: 1,
+                worldKey: transitionWorldKey,
+                sourceRoomId: "co_zlocal-room",
+                targetRoomId: "co_zshared-room",
+                sourcePermissionModel: "account-owned-v1",
+                state: "copying",
+                startedAt: 40,
+                updatedAt: 40,
+            },
+            { owner: account }
+        );
+        const entry = JazzRoomDirectoryEntry.create(
+            {
+                schemaVersion: 1,
+                worldKeyVersion: 1,
+                worldKey: transitionWorldKey,
+                roomId: "co_zshared-room",
+                permissionModel: "explicit-existing-v1",
+                createdAt: 41,
+                updatedAt: 41,
+                previousRoomId: "co_zlocal-room",
+                migrationTransitionId: transition.$jazz.id,
+                migratedAt: 41,
+            },
+            { owner: account }
+        );
+
+        loaded.root.roomTransitions.$jazz.set(transitionWorldKey, transition);
+        loaded.root.roomDirectory.$jazz.set(transitionWorldKey, entry);
+
+        const reloaded = await account.$jazz.ensureLoaded({
+            resolve: {
+                root: {
+                    roomTransitions: { $each: true },
+                    roomDirectory: { $each: true },
+                },
+            },
+        });
+
+        expect(reloaded.root.roomTransitions[transitionWorldKey].sourceRoomId).toBe("co_zlocal-room");
+        expect(reloaded.root.roomTransitions[transitionWorldKey].targetRoomId).toBe("co_zshared-room");
+        expect(reloaded.root.roomDirectory[transitionWorldKey].previousRoomId).toBe("co_zlocal-room");
+        expect(reloaded.root.roomDirectory[transitionWorldKey].migrationTransitionId).toBe(transition.$jazz.id);
+        expectPrivateOwner(transition.$jazz.owner, account.$jazz.id);
     });
 
     it("converges concurrent first-time directory entry creation on one canonical room reference", async () => {

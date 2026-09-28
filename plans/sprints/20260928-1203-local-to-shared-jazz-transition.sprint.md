@@ -3,7 +3,7 @@
 > **Status**: Approved
 > **Slug**: local-to-shared-jazz-transition
 > **Created**: 2026-09-28 12:03
-> **Updated**: 2026-09-28 12:03
+> **Updated**: 2026-09-28 12:51
 > **Source PRD**: none; follow-up from the accepted Shared Jazz domain foundation residual boundary
 > **Source Spec**: `docs/spec.md`
 > **Backlog Schema**: 2
@@ -100,7 +100,7 @@ task.
 
 | # | ID | Status | Task | Mode | Acceptance | Plan |
 |---|----|--------|------|------|------------|------|
-| 1 | 3f5093ce8a97664c2ef41e4c894d4afd1aea89215c269f049d7c6484582edee4 | [ ] | implement-resumable-local-to-shared-jazz-transition | contract | A different explicit shared room imports local/legacy text and image history exactly once with source provenance, retry after interruption creates no duplicates, target/provenance conflicts fail typed `conflict`, the directory switches only after durable target sync to `explicit-existing-v1` with previous-room provenance, and existing explicit-to-different authority remains fail-closed; focused Jazz lifecycle/schema tests plus lint and Play typecheck pass. | (pending) |
+| 1 | 3f5093ce8a97664c2ef41e4c894d4afd1aea89215c269f049d7c6484582edee4 | [x] | implement-resumable-local-to-shared-jazz-transition | contract | A different explicit shared room imports local/legacy text and image history exactly once with source provenance, retry after interruption creates no duplicates, target/provenance conflicts fail typed `conflict`, the directory switches only after durable target sync to `explicit-existing-v1` with previous-room provenance, and existing explicit-to-different authority remains fail-closed; focused Jazz lifecycle/schema tests plus lint and Play typecheck pass. | `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md` |
 
 ## Execution Log
 
@@ -108,3 +108,4 @@ Keep this section last; `repo-harness run sprint-backlog complete-task` appends 
 
 | When | Task | Plan | Result |
 |------|------|------|--------|
+| 2026-09-28 12:51 | implement-resumable-local-to-shared-jazz-transition | `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md` | done |

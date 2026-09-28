@@ -1,13 +1,23 @@
+> **Archived**: 2026-09-28 12:51
+> **Related Plan**: plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
+> **Outcome**: Completed
+> **Lifecycle**: contract
+> **Parent Run ID**: run-20260928-1251
+> **Archive Projection V1**: `plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md` => `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md` => `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md` => `tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md` => `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+
 # Task Contract: implement-resumable-local-to-shared-jazz-transition
 
-> **Status**: Active
-> **Plan**: plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
+> **Status**: Fulfilled
+> **Plan**: plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
 > **Task Profile**: code-change
 > **Owner**: test
 > **Capability ID**: root
 > **Last Updated**: 2026-09-28 12:04
-> **Review File**: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md`
-> **Notes File**: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md`
+> **Review File**: `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Notes File**: `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
 > **Exemplar**: `docs/reference-configs/contract-brief-example.md`
 
 ## Why
@@ -38,11 +48,12 @@ Implement a resumable local/legacy-to-explicit-shared Jazz room transition for o
   - image history re-materialization under imported target-readable message ownership;
   - exact provenance dedupe and mismatched-provenance conflict handling;
   - retry/resume before cutover;
+  - same-origin concurrent transition serialization via a Web Lock keyed by world, with directory authority re-read after acquisition;
   - durable target barrier before directory pointer switch;
   - post-cutover transition completion/finalization;
   - focused real-schema + runtime lifecycle regression coverage.
 - Out of scope:
-  - cross-browser/cross-device first-write serialization or distributed compare-and-set;
+  - cross-device/cross-origin distributed first-write serialization or compare-and-set beyond the same-origin browser transition lock;
   - automatic shared-room A→shared-room B migration;
   - LAN discovery/transport/server orchestration;
   - mutation rights for legacy messages that lack accepted Jazz authorship/owner authority;
@@ -80,11 +91,11 @@ Not required for task profile `code-change`.
 
 ## Workflow Inventory
 
-- Source plan: `plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
+- Source plan: `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
 - Source sprint: `plans/sprints/20260928-1203-local-to-shared-jazz-transition.sprint.md`
 - Deferred-goal ledger: `tasks/todos.md`
-- Review file: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md`
-- Notes file: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md`
+- Review file: `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Notes file: `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
 - Checks file: `.ai/harness/checks/latest.json`
 - Run snapshots: `.ai/harness/runs/`
 - Scope gate: edit only paths listed under `allowed_paths`; update this contract before widening scope.
@@ -106,12 +117,12 @@ Not required for task profile `code-change`.
 
 ```yaml
 allowed_paths:
-  - plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
+  - plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
   - plans/sprints/20260928-1203-local-to-shared-jazz-transition.sprint.md
   - tasks/todos.md
-  - tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md
-  - tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md
-  - tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md
+  - tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md
+  - tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md
+  - tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md
   - play/src/front/Chat/Connection/Jazz/schema.ts
   - play/src/front/Chat/Connection/Jazz/JazzSchemas.ts
   - play/src/front/Chat/Connection/Jazz/JazzRuntime.ts
@@ -173,7 +184,7 @@ exit_criteria:
     - play/tests/front/Chat/Connection/Jazz/JazzIdentityDirectory.test.ts
     - play/tests/front/Chat/Connection/Jazz/JazzRuntimeLifecycle.test.ts
   artifacts_exist:
-    - tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md
+    - tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md
 ```
 
 ## Verification Plan
@@ -229,7 +240,7 @@ exit_criteria:
     {
       "id": "play-typecheck",
       "kind": "command",
-      "command": "npm --prefix play run typecheck",
+      "command": "npm --prefix play run typesafe-i18n && npm --prefix play run typecheck",
       "cwd": ".",
       "phase": "verification",
       "cost": "normal",
@@ -258,7 +269,7 @@ This is the sole executable verification authority.
   - failure after cutover but before transition completion marking;
   - target provenance collision;
   - different target for an active transition;
-  - target read/write denial;
+  - target read/write denial, including Jazz role handling where `writeOnly` is read+write for ordinary CoValues;
   - empty source history;
   - legacy-public source history.
 - Regression risks:

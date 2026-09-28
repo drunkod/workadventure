@@ -1,6 +1,16 @@
+> **Archived**: 2026-09-28 12:51
+> **Related Plan**: plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md
+> **Outcome**: Completed
+> **Lifecycle**: plan
+> **Parent Run ID**: run-20260928-1251
+> **Archive Projection V1**: `plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md` => `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md` => `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md` => `tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Archive Projection V1**: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md` => `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+
 # Plan: Sprint task: implement-resumable-local-to-shared-jazz-transition
 
-> **Status**: Approved
+> **Status**: Archived
 > **Created**: 20260928-1204
 > **Slug**: implement-resumable-local-to-shared-jazz-transition
 > **Planning Source**: repo-harness-sprint
@@ -12,9 +22,9 @@
 > **Rollback Surface**: revert the single publication commit for this task; source-room history and the pre-cutover directory entry remain the rollback authority until durable target cutover.
 > **Spec**: `docs/spec.md`
 > **Research**: accepted Shared Jazz domain artifacts under `plans/archive/` and `tasks/archive/`
-> **Task Contract**: `tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md`
-> **Task Review**: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md`
-> **Implementation Notes**: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md`
+> **Task Contract**: `tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Task Review**: `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+> **Implementation Notes**: `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
 
 ## Agentic Routing
 
@@ -27,10 +37,10 @@
 
 ## Workflow Inventory
 
-- Active plan: `plans/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
-- Sprint contract: `tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md`
-- Sprint review: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md`
-- Implementation notes: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md`
+- Active plan: `plans/archive/plan-20260928-1204-implement-resumable-local-to-shared-jazz-transition.md`
+- Sprint contract: `tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Sprint review: `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Implementation notes: `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
 - Deferred-goal ledger: `tasks/todos.md`
 - Current checks: `.ai/harness/checks/latest.json`
 - Run snapshots: `.ai/harness/runs/`
@@ -55,7 +65,7 @@
 5. Confirm imported message/target durability before cutover.
 6. Materialize a fresh explicit directory entry with previous-room + transition provenance, then switch the account directory record to it and confirm directory persistence.
 7. Mark the transition completed. If cutover succeeded but completion marking was interrupted, later resolution of the same explicit room may finalize the matching journal.
-8. Keep one-runtime request-key fencing unchanged; do not claim cross-context serialization.
+8. Serialize same-origin transition execution with a browser Web Lock keyed by raw world key (plus a shared in-realm queue for non-browser/test contexts), re-read directory authority after lock acquisition, and do not claim cross-device/distributed serialization.
 
 ### Trade-offs
 
@@ -121,10 +131,10 @@
 
 ## Task Contracts
 
-- Contract file: `tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md`
-- Review file: `tasks/reviews/20260928-1204-implement-resumable-local-to-shared-jazz-transition.review.md`
-- Notes file: `tasks/notes/20260928-1204-implement-resumable-local-to-shared-jazz-transition.notes.md`
-- Verification command: `repo-harness run verify-contract --contract tasks/contracts/20260928-1204-implement-resumable-local-to-shared-jazz-transition.contract.md --strict`
+- Contract file: `tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Review file: `tasks/archive/review-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Notes file: `tasks/archive/notes-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md`
+- Verification command: `repo-harness run verify-contract --contract tasks/archive/contract-20260928-1251-implement-resumable-local-to-shared-jazz-transition.md --strict`
 
 ## Handoff
 
@@ -144,7 +154,7 @@
 
 - **State/progress path**: sprint row, this plan, contract, notes, review, checks, run snapshots.
 - **Verification evidence**: exact commands in the contract Verification Plan.
-- **Evaluator rubric**: no history loss, no duplicate import on retry, explicit conflicts stay fail-closed, no overclaim of cross-context coordination.
+- **Evaluator rubric**: no history loss, no duplicate import on retry or same-origin concurrent runtimes, explicit conflicts stay fail-closed, and no overclaim of cross-device/distributed coordination.
 - **Stop condition**: exact verification passes, final external review has no unresolved P1, typed receipt valid, transactional local integration succeeds.
 - **Rollback surface**: revert publication commit; no remote push in this Sprint.
 
@@ -155,8 +165,8 @@
 
 ## Task Breakdown
 
-- [ ] Add additive transition, directory-cutover, and message-provenance schemas.
-- [ ] Implement resumable source→explicit target history import with image re-materialization.
-- [ ] Keep the directory on source until target durability; cut over with provenance only after success.
-- [ ] Add retry/dedupe/conflict/write-authority tests and preserve explicit-to-different fail-closed behavior.
+- [x] Add additive transition, directory-cutover, and message-provenance schemas.
+- [x] Implement resumable source→explicit target history import with image re-materialization.
+- [x] Keep the directory on source until target durability; cut over with provenance only after success.
+- [x] Add retry/dedupe/conflict/write-authority tests and preserve explicit-to-different fail-closed behavior.
 - [ ] Run focused checks, exact Repo Harness verification, semantic review, and local transactional integration.

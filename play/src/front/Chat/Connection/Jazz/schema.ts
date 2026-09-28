@@ -15,6 +15,7 @@ export type JazzLoadedItem = {
         owner: unknown;
         createdBy?: string;
         set: (key: string, value: unknown) => void;
+        waitForSync?: (options?: unknown) => Promise<void>;
     };
     kind?: unknown;
     text?: unknown;
@@ -24,6 +25,9 @@ export type JazzLoadedItem = {
     createdAt?: unknown;
     image?: unknown;
     fileName?: unknown;
+    migrationSourceRoomId?: unknown;
+    migrationSourceMessageId?: unknown;
+    migrationSourceImageId?: unknown;
     [key: string]: unknown;
 };
 
@@ -62,6 +66,9 @@ export function createJazzSchemas(co: JazzSchemaCo, z: JazzSchemaZ): { messageSc
         createdAt: z.number(),
         image: co.optional(co.image()),
         fileName: z.string().optional(),
+        migrationSourceRoomId: z.string().optional(),
+        migrationSourceMessageId: z.string().optional(),
+        migrationSourceImageId: z.string().optional(),
     });
     const roomSchema = co.list(messageSchema);
     return { messageSchema, roomSchema };

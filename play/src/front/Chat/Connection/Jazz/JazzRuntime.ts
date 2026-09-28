@@ -13,11 +13,23 @@ type JazzNotLoaded = {
 
 type JazzRoomDirectoryEntryData = JazzSchemasModule.JazzRoomDirectoryEntryData;
 type JazzRoomPermissionModel = JazzSchemasModule.JazzRoomPermissionModel;
+type JazzLocalRoomPermissionModel = JazzSchemasModule.JazzLocalRoomPermissionModel;
+type JazzRoomTransitionData = JazzSchemasModule.JazzRoomTransitionData;
 
 type JazzDirectoryEntryLike = JazzRoomDirectoryEntryData & {
     $isLoaded?: boolean;
     $jazz: {
         id: string;
+        waitForSync?: (options?: unknown) => Promise<void>;
+    };
+};
+
+type JazzRoomTransitionLike = JazzRoomTransitionData & {
+    $isLoaded?: boolean;
+    $jazz: {
+        id: string;
+        loadingState?: string;
+        set: (key: string, value: unknown) => void;
         waitForSync?: (options?: unknown) => Promise<void>;
     };
 };
@@ -46,6 +58,7 @@ type JazzDirectoryRecordLike = {
 
 type JazzAccountRootLike = {
     roomDirectory: JazzDirectoryRecordLike;
+    roomTransitions: JazzDirectoryRecordLike;
 };
 
 type JazzAccountLike = {
@@ -85,6 +98,29 @@ type JazzLoadableDirectoryEntrySchema = {
             skipRetry: boolean;
         }
     ) => Promise<JazzDirectoryEntryLike | JazzNotLoaded>;
+};
+
+type JazzLoadableTransitionSchema = {
+    load: (
+        id: string,
+        options: {
+            loadAs: unknown;
+            skipRetry: boolean;
+        }
+    ) => Promise<JazzRoomTransitionLike | JazzNotLoaded>;
+};
+
+type JazzMigratableMessage = {
+    sourceMessageId: string;
+    kind: "text" | "image";
+    text: string;
+    senderId: string;
+    senderName: string;
+    authorAccountId?: string;
+    createdAt: number;
+    image?: unknown;
+    fileName?: string;
+    sourceImageId?: string;
 };
 
 type JazzDirectorySchemasModule = typeof JazzSchemasModule;
@@ -149,6 +185,7 @@ type GlobalJazzState = {
     initialization?: Promise<void>;
     ready?: boolean;
     manager?: JazzContextManagerLike;
+    transitionLocks?: Map<string, Promise<void>>;
 };
 
 export type JazzWorldRoomSource = "directory" | "legacy" | "explicit" | "provisioned";
@@ -580,13 +617,23 @@ export class JazzRuntime {
         this.assertNotDestroyed();
         if (directoryEntry) {
             if (request.explicitRoomId && request.explicitRoomId !== directoryEntry.roomId) {
-                throw new JazzWorldRoomError(
-                    "conflict",
-                    `Jazz room directory conflict for ${request.worldKey}: ${directoryEntry.roomId} != ${request.explicitRoomId}`
-                );
+                if (directoryEntry.permissionModel === "explicit-existing-v1") {
+                    throw new JazzWorldRoomError(
+                        "conflict",
+                        `Jazz room directory conflict for ${request.worldKey}: ${directoryEntry.roomId} != ${request.explicitRoomId}`
+                    );
+                }
+                return this.transitionDirectoryEntryToExplicit(request, directoryEntry);
             }
             await this.assertRoomAvailable(directoryEntry.roomId);
             this.assertNotDestroyed();
+            if (
+                request.explicitRoomId &&
+                request.explicitRoomId === directoryEntry.roomId &&
+                directoryEntry.permissionModel === "explicit-existing-v1"
+            ) {
+                await this.finalizeResolvedExplicitTransition(request.worldKey, request.explicitRoomId, directoryEntry);
+            }
             return {
                 status: "available",
                 roomId: directoryEntry.roomId,
@@ -654,7 +701,559 @@ export class JazzRuntime {
         return { status: "unmapped" };
     }
 
-    private async assertRoomAvailable(roomId: string): Promise<void> {
+    private transitionDirectoryEntryToExplicit(
+        request: JazzWorldRoomRequest,
+        observedDirectoryEntry: JazzDirectoryEntryLike
+    ): Promise<JazzWorldRoomResolution> {
+        const targetRoomId = request.explicitRoomId;
+        if (!targetRoomId) {
+            return Promise.reject(
+                new JazzWorldRoomError("conflict", `Jazz shared-room transition for ${request.worldKey} has no target`)
+            );
+        }
+
+        return this.withRoomTransitionLock(request.worldKey, async () => {
+            this.assertNotDestroyed();
+            const directoryEntry = await this.readDirectoryEntry(request.worldKey);
+            this.assertNotDestroyed();
+            if (!directoryEntry) {
+                throw new JazzWorldRoomError(
+                    "conflict",
+                    `Jazz room directory changed during transition for ${request.worldKey}: source mapping disappeared`
+                );
+            }
+
+            if (directoryEntry.roomId === targetRoomId) {
+                if (directoryEntry.permissionModel !== "explicit-existing-v1") {
+                    throw new JazzWorldRoomError(
+                        "conflict",
+                        `Jazz room directory for ${request.worldKey} already points to ${targetRoomId} without explicit authority`
+                    );
+                }
+                await this.assertRoomAvailable(targetRoomId);
+                await this.finalizeResolvedExplicitTransition(request.worldKey, targetRoomId, directoryEntry);
+                return {
+                    status: "available",
+                    roomId: targetRoomId,
+                    source: "explicit",
+                    permissionModel: "explicit-existing-v1",
+                };
+            }
+
+            if (
+                directoryEntry.roomId !== observedDirectoryEntry.roomId ||
+                directoryEntry.permissionModel !== observedDirectoryEntry.permissionModel
+            ) {
+                throw new JazzWorldRoomError(
+                    "conflict",
+                    `Jazz room directory changed during transition for ${request.worldKey}: ${directoryEntry.roomId}`
+                );
+            }
+            if (directoryEntry.permissionModel === "explicit-existing-v1") {
+                throw new JazzWorldRoomError(
+                    "conflict",
+                    `Jazz room directory conflict for ${request.worldKey}: ${directoryEntry.roomId} != ${targetRoomId}`
+                );
+            }
+
+            return this.transitionDirectoryEntryToExplicitLocked(request, directoryEntry, targetRoomId);
+        });
+    }
+
+    private async transitionDirectoryEntryToExplicitLocked(
+        request: JazzWorldRoomRequest,
+        directoryEntry: JazzDirectoryEntryLike,
+        targetRoomId: string
+    ): Promise<JazzWorldRoomResolution> {
+        if (directoryEntry.permissionModel === "explicit-existing-v1") {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz room directory conflict for ${request.worldKey}: explicit authority cannot be used as a migration source`
+            );
+        }
+        const sourcePermissionModel: JazzLocalRoomPermissionModel = directoryEntry.permissionModel;
+        const [sourceRoom, targetRoom] = await Promise.all([
+            this.loadRoom(directoryEntry.roomId),
+            this.loadRoom(targetRoomId),
+        ]);
+        this.assertNotDestroyed();
+        this.assertRoomWritable(targetRoom, targetRoomId);
+
+        const transition = await this.getOrCreateRoomTransition({
+            worldKey: request.worldKey,
+            sourceRoomId: directoryEntry.roomId,
+            targetRoomId,
+            sourcePermissionModel,
+        });
+        this.assertNotDestroyed();
+
+        await this.importRoomHistory(directoryEntry.roomId, sourceRoom, targetRoomId, targetRoom);
+        await this.confirmRoomPersistence(targetRoom);
+        this.assertNotDestroyed();
+
+        const migratedEntry = await this.persistTransitionDirectoryEntry({
+            worldKey: request.worldKey,
+            roomId: targetRoomId,
+            roomName: request.roomName,
+            legacyStorageKey: directoryEntry.legacyStorageKey,
+            previousRoomId: directoryEntry.roomId,
+            transition,
+        });
+        this.assertNotDestroyed();
+        if (migratedEntry.roomId !== targetRoomId || migratedEntry.permissionModel !== "explicit-existing-v1") {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz shared-room transition for ${request.worldKey} did not cut over to ${targetRoomId}`
+            );
+        }
+
+        await this.completeRoomTransition(transition);
+        return {
+            status: "available",
+            roomId: targetRoomId,
+            source: "explicit",
+            permissionModel: "explicit-existing-v1",
+        };
+    }
+
+    private withRoomTransitionLock<T>(worldKey: string, operation: () => Promise<T>): Promise<T> {
+        const lockName = `wa:jazz:room-transition:v1:${worldKey}`;
+        if (typeof navigator !== "undefined" && navigator.locks) {
+            return navigator.locks.request(lockName, { mode: "exclusive" }, () => operation());
+        }
+        return this.withInRealmTransitionLock(lockName, operation);
+    }
+
+    private withInRealmTransitionLock<T>(lockName: string, operation: () => Promise<T>): Promise<T> {
+        const state = globalJazzState.__WA_JAZZ_STATE ?? (globalJazzState.__WA_JAZZ_STATE = {});
+        const locks = state.transitionLocks ?? (state.transitionLocks = new Map<string, Promise<void>>());
+        const previous = locks.get(lockName) ?? Promise.resolve();
+        const result = previous.catch(() => undefined).then(operation);
+        const tail = result.then(
+            () => undefined,
+            () => undefined
+        );
+        locks.set(lockName, tail);
+        return result.finally(() => {
+            if (locks.get(lockName) === tail) {
+                locks.delete(lockName);
+            }
+        });
+    }
+
+    private async finalizeResolvedExplicitTransition(
+        worldKey: string,
+        targetRoomId: string,
+        directoryEntry: JazzDirectoryEntryLike
+    ): Promise<void> {
+        const transition = await this.readRoomTransition(worldKey);
+        if (!transition) {
+            return;
+        }
+        if (
+            transition.targetRoomId !== targetRoomId ||
+            directoryEntry.migrationTransitionId !== transition.$jazz.id ||
+            directoryEntry.previousRoomId !== transition.sourceRoomId
+        ) {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz shared-room transition provenance for ${worldKey} does not match directory authority ${targetRoomId}`
+            );
+        }
+        if (transition.state !== "completed") {
+            await this.completeRoomTransition(transition);
+        }
+    }
+
+    private async getOrCreateRoomTransition(input: {
+        worldKey: string;
+        sourceRoomId: string;
+        targetRoomId: string;
+        sourcePermissionModel: JazzLocalRoomPermissionModel;
+    }): Promise<JazzRoomTransitionLike> {
+        const existing = await this.readRoomTransition(input.worldKey);
+        if (existing) {
+            this.assertRoomTransitionMatches(existing, input);
+            return existing;
+        }
+
+        const now = Date.now();
+        const transition = await this.ensureDirectorySchemas().JazzRoomTransition.getOrCreateUnique({
+            value: {
+                schemaVersion: 1,
+                worldKeyVersion: 1,
+                worldKey: input.worldKey,
+                sourceRoomId: input.sourceRoomId,
+                targetRoomId: input.targetRoomId,
+                sourcePermissionModel: input.sourcePermissionModel,
+                state: "copying",
+                startedAt: now,
+                updatedAt: now,
+            },
+            unique: `wa:jazz:room-transition:v1:${input.worldKey}`,
+            owner: this.ensureAccount() as never,
+        });
+        this.assertNotDestroyed();
+        if (!transition.$isLoaded) {
+            const loadingState = transition.$jazz.loadingState;
+            if (loadingState === "unauthorized") {
+                throw new JazzWorldRoomError("denied", `Jazz room transition for ${input.worldKey} access is denied`);
+            }
+            throw new JazzWorldRoomError(
+                "unavailable",
+                `Jazz room transition for ${input.worldKey} is unavailable (${loadingState})`
+            );
+        }
+
+        const canonical = transition as unknown as JazzRoomTransitionLike;
+        this.assertRoomTransitionMatches(canonical, input);
+        const transitions = await this.getRoomTransitions();
+        transitions.$jazz.set(input.worldKey, canonical);
+        await this.confirmJazzValuePersistence(canonical);
+        await this.confirmJazzValuePersistence(transitions);
+        return canonical;
+    }
+
+    private assertRoomTransitionMatches(
+        transition: JazzRoomTransitionLike,
+        expected: {
+            worldKey: string;
+            sourceRoomId: string;
+            targetRoomId: string;
+            sourcePermissionModel: JazzLocalRoomPermissionModel;
+        }
+    ): void {
+        if (
+            transition.worldKey !== expected.worldKey ||
+            transition.sourceRoomId !== expected.sourceRoomId ||
+            transition.targetRoomId !== expected.targetRoomId ||
+            transition.sourcePermissionModel !== expected.sourcePermissionModel
+        ) {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz room transition conflict for ${expected.worldKey}: ${transition.sourceRoomId}->${transition.targetRoomId}`
+            );
+        }
+    }
+
+    private async readRoomTransition(worldKey: string): Promise<JazzRoomTransitionLike | undefined> {
+        const transitions = await this.getRoomTransitions();
+        this.assertNotDestroyed();
+        const candidate = transitions[worldKey];
+        if (!candidate) {
+            return undefined;
+        }
+        if (this.isRoomTransition(candidate)) {
+            return candidate;
+        }
+
+        const transitionId = this.getJazzValueId(candidate);
+        if (!transitionId) {
+            throw new JazzWorldRoomError("conflict", `Invalid Jazz room transition for ${worldKey}`);
+        }
+        const loaded = await (
+            this.ensureDirectorySchemas().JazzRoomTransition as unknown as JazzLoadableTransitionSchema
+        ).load(transitionId, {
+            loadAs: this.ensureAccount(),
+            skipRetry: true,
+        });
+        this.assertNotDestroyed();
+        if (!loaded.$isLoaded && "loadingState" in loaded.$jazz) {
+            if (loaded.$jazz.loadingState === "unauthorized") {
+                throw new JazzWorldRoomError("denied", `Jazz room transition ${transitionId} access is denied`);
+            }
+            throw new JazzWorldRoomError(
+                "unavailable",
+                `Jazz room transition ${transitionId} is unavailable (${loaded.$jazz.loadingState})`
+            );
+        }
+        return loaded as JazzRoomTransitionLike;
+    }
+
+    private async importRoomHistory(
+        sourceRoomId: string,
+        sourceRoom: JazzLoadedList,
+        targetRoomId: string,
+        targetRoom: JazzLoadedList
+    ): Promise<void> {
+        const imported = new Map<string, JazzLoadedItem>();
+        for (const item of targetRoom) {
+            const markerRoom = typeof item.migrationSourceRoomId === "string" ? item.migrationSourceRoomId : undefined;
+            const markerMessage =
+                typeof item.migrationSourceMessageId === "string" ? item.migrationSourceMessageId : undefined;
+            if (!markerRoom || !markerMessage) {
+                continue;
+            }
+            const key = this.migrationMessageKey(markerRoom, markerMessage);
+            if (imported.has(key)) {
+                throw new JazzWorldRoomError(
+                    "conflict",
+                    `Jazz target room ${targetRoomId} contains duplicate migration provenance ${markerRoom}/${markerMessage}`
+                );
+            }
+            imported.set(key, item);
+        }
+
+        for (const sourceItem of sourceRoom) {
+            this.assertNotDestroyed();
+            const source = this.normalizeMigratableMessage(sourceItem);
+            const key = this.migrationMessageKey(sourceRoomId, source.sourceMessageId);
+            const existing = imported.get(key);
+            if (existing) {
+                if (!this.importedMessageMatches(existing, sourceRoomId, source)) {
+                    throw new JazzWorldRoomError(
+                        "conflict",
+                        `Jazz target room ${targetRoomId} has conflicting migration provenance for ${sourceRoomId}/${source.sourceMessageId}`
+                    );
+                }
+                // eslint-disable-next-line no-await-in-loop -- resumed imports must re-confirm an existing migrated message before skipping it.
+                await this.confirmJazzValuePersistence(existing);
+                continue;
+            }
+
+            // eslint-disable-next-line no-await-in-loop -- preserve source order and make each migrated message durable before advancing.
+            const importedMessage = await this.createImportedMessage(sourceRoomId, source, targetRoom);
+            this.assertNotDestroyed();
+            targetRoom.$jazz.push(importedMessage);
+            // eslint-disable-next-line no-await-in-loop -- a retry must be able to observe this exact provenance before the next source message is imported.
+            await this.confirmJazzValuePersistence(importedMessage);
+            // eslint-disable-next-line no-await-in-loop -- room durability is the resume barrier for each ordered migration step.
+            await this.confirmRoomPersistence(targetRoom);
+            imported.set(key, importedMessage);
+        }
+    }
+
+    private normalizeMigratableMessage(item: JazzLoadedItem): JazzMigratableMessage {
+        const sourceMessageId = item.$jazz.id;
+        if (!sourceMessageId) {
+            throw new JazzWorldRoomError("conflict", "Jazz source history contains a message without an id");
+        }
+        const kind = item.kind === "image" || (!!item.image && item.kind !== "text") ? "image" : "text";
+        const senderId = this.toSafeString(item.senderId, "unknown");
+        return {
+            sourceMessageId,
+            kind,
+            text: this.toSafeString(item.text),
+            senderId,
+            senderName: this.toSafeString(item.senderName, senderId),
+            authorAccountId: typeof item.authorAccountId === "string" ? item.authorAccountId : undefined,
+            createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
+            image: item.image,
+            fileName: typeof item.fileName === "string" ? item.fileName : undefined,
+            sourceImageId: this.getJazzValueId(item.image),
+        };
+    }
+
+    private importedMessageMatches(
+        item: JazzLoadedItem,
+        sourceRoomId: string,
+        source: JazzMigratableMessage
+    ): boolean {
+        const kind = item.kind === "image" || (!!item.image && item.kind !== "text") ? "image" : "text";
+        const authorAccountId = typeof item.authorAccountId === "string" ? item.authorAccountId : undefined;
+        const fileName = typeof item.fileName === "string" ? item.fileName : undefined;
+        const sourceImageId =
+            typeof item.migrationSourceImageId === "string" ? item.migrationSourceImageId : undefined;
+        return (
+            item.migrationSourceRoomId === sourceRoomId &&
+            item.migrationSourceMessageId === source.sourceMessageId &&
+            kind === source.kind &&
+            this.toSafeString(item.text) === source.text &&
+            this.toSafeString(item.senderId, "unknown") === source.senderId &&
+            this.toSafeString(item.senderName, source.senderId) === source.senderName &&
+            authorAccountId === source.authorAccountId &&
+            (typeof item.createdAt === "number" ? item.createdAt : 0) === source.createdAt &&
+            fileName === source.fileName &&
+            sourceImageId === source.sourceImageId &&
+            (source.kind !== "image" || !!item.image)
+        );
+    }
+
+    private async createImportedMessage(
+        sourceRoomId: string,
+        source: JazzMigratableMessage,
+        targetRoom: JazzLoadedList
+    ): Promise<JazzLoadedItem> {
+        const messageSchema = this.ensureMessageSchema();
+        const modules = this.ensureModules();
+        const owner = this.createMessageOwner(targetRoom);
+        const image =
+            source.kind === "image"
+                ? await this.cloneImageForMigration(source.image, owner, source.sourceMessageId)
+                : undefined;
+
+        return messageSchema.create(
+            {
+                kind: source.kind,
+                text: modules.CoPlainText.create(source.text, owner),
+                senderId: source.senderId,
+                senderName: source.senderName,
+                authorAccountId: source.authorAccountId,
+                createdAt: source.createdAt,
+                image,
+                fileName: source.fileName,
+                migrationSourceRoomId: sourceRoomId,
+                migrationSourceMessageId: source.sourceMessageId,
+                migrationSourceImageId: source.sourceImageId,
+            },
+            owner
+        ) as JazzLoadedItem;
+    }
+
+    private async cloneImageForMigration(
+        imageDefinitionOrId: unknown,
+        owner: unknown,
+        sourceMessageId: string
+    ): Promise<unknown> {
+        if (!imageDefinitionOrId) {
+            throw new JazzWorldRoomError(
+                "unavailable",
+                `Jazz source image ${sourceMessageId} has no readable image definition`
+            );
+        }
+        const modules = this.ensureModules();
+        const loaded = await modules.loadImageBySize(imageDefinitionOrId, 4096, 4096);
+        this.assertNotDestroyed();
+        const blob = loaded?.image?.toBlob?.();
+        if (!blob) {
+            throw new JazzWorldRoomError("unavailable", `Jazz source image ${sourceMessageId} cannot be materialized`);
+        }
+        const image = await modules.createImage(blob, { owner });
+        this.assertNotDestroyed();
+        await this.confirmJazzValuePersistence(image);
+        return image;
+    }
+
+    private assertRoomWritable(room: JazzLoadedList, roomId: string): void {
+        const accountId = this.ensureAccount().$jazz.id;
+        const owner = room.$jazz.owner;
+        if (this.getJazzValueId(owner) === accountId) {
+            return;
+        }
+        if (owner && typeof owner === "object" && "getRoleOf" in owner) {
+            const getRoleOf = (owner as { getRoleOf?: unknown }).getRoleOf;
+            if (typeof getRoleOf === "function") {
+                const role = getRoleOf.call(owner, accountId);
+                if (role === "admin" || role === "manager" || role === "writer" || role === "writeOnly") {
+                    return;
+                }
+            }
+        }
+        throw new JazzWorldRoomError("denied", `Jazz room ${roomId} is not writable by the current account`);
+    }
+
+    private async persistTransitionDirectoryEntry(input: {
+        worldKey: string;
+        roomId: string;
+        roomName?: string;
+        legacyStorageKey?: string;
+        previousRoomId: string;
+        transition: JazzRoomTransitionLike;
+    }): Promise<JazzDirectoryEntryLike> {
+        const directory = await this.getRoomDirectory();
+        const current = await this.readDirectoryEntry(input.worldKey);
+        this.assertNotDestroyed();
+        if (current && current.roomId === input.roomId) {
+            if (
+                current.permissionModel !== "explicit-existing-v1" ||
+                current.previousRoomId !== input.previousRoomId ||
+                current.migrationTransitionId !== input.transition.$jazz.id
+            ) {
+                throw new JazzWorldRoomError(
+                    "conflict",
+                    `Jazz room directory for ${input.worldKey} already points to ${input.roomId} with mismatched transition provenance`
+                );
+            }
+            return current;
+        }
+        if (current && current.roomId !== input.previousRoomId) {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz room directory changed during transition for ${input.worldKey}: ${current.roomId}`
+            );
+        }
+
+        const now = Date.now();
+        const entry = await this.ensureDirectorySchemas().JazzRoomDirectoryEntry.getOrCreateUnique({
+            value: {
+                schemaVersion: 1,
+                worldKeyVersion: 1,
+                worldKey: input.worldKey,
+                roomId: input.roomId,
+                roomName: input.roomName,
+                permissionModel: "explicit-existing-v1",
+                createdAt: now,
+                updatedAt: now,
+                legacyStorageKey: input.legacyStorageKey,
+                previousRoomId: input.previousRoomId,
+                migrationTransitionId: input.transition.$jazz.id,
+                migratedAt: now,
+            },
+            unique: `wa:jazz:room-directory-transition-entry:v1:${input.worldKey}:${input.roomId}`,
+            owner: this.ensureAccount() as never,
+        });
+        this.assertNotDestroyed();
+        if (!entry.$isLoaded) {
+            const loadingState = entry.$jazz.loadingState;
+            if (loadingState === "unauthorized") {
+                throw new JazzWorldRoomError("denied", `Jazz migrated directory entry for ${input.worldKey} is denied`);
+            }
+            throw new JazzWorldRoomError(
+                "unavailable",
+                `Jazz migrated directory entry for ${input.worldKey} is unavailable (${loadingState})`
+            );
+        }
+        const canonical = entry as unknown as JazzDirectoryEntryLike;
+        if (
+            canonical.roomId !== input.roomId ||
+            canonical.permissionModel !== "explicit-existing-v1" ||
+            canonical.previousRoomId !== input.previousRoomId ||
+            canonical.migrationTransitionId !== input.transition.$jazz.id
+        ) {
+            throw new JazzWorldRoomError("conflict", `Jazz migrated directory entry conflict for ${input.worldKey}`);
+        }
+
+        await this.confirmJazzValuePersistence(canonical);
+        directory.$jazz.set(input.worldKey, canonical);
+        await this.confirmJazzValuePersistence(directory);
+        this.assertNotDestroyed();
+
+        const readback = await this.readDirectoryEntry(input.worldKey);
+        if (!readback || readback.roomId !== input.roomId || readback.permissionModel !== "explicit-existing-v1") {
+            throw new JazzWorldRoomError(
+                "conflict",
+                `Jazz migrated directory cutover for ${input.worldKey} did not persist`
+            );
+        }
+        return readback;
+    }
+
+    private async completeRoomTransition(transition: JazzRoomTransitionLike): Promise<void> {
+        if (transition.state === "completed") {
+            return;
+        }
+        const now = Date.now();
+        transition.$jazz.set("state", "completed");
+        transition.$jazz.set("updatedAt", now);
+        transition.$jazz.set("completedAt", now);
+        await this.confirmJazzValuePersistence(transition);
+    }
+
+    private migrationMessageKey(sourceRoomId: string, sourceMessageId: string): string {
+        return `${sourceRoomId}\u0000${sourceMessageId}`;
+    }
+
+    private toSafeString(value: unknown, fallback = ""): string {
+        if (typeof value === "string") {
+            return value;
+        }
+        if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+            return String(value);
+        }
+        return fallback;
+    }
+
+    private async loadRoom(roomId: string): Promise<JazzLoadedList> {
         const roomSchema = this.ensureRoomSchema() as JazzLoadableRoomSchema;
         let room: JazzLoadedList | JazzNotLoaded;
         try {
@@ -674,7 +1273,7 @@ export class JazzRuntime {
         this.assertNotDestroyed();
 
         if (room.$isLoaded || !("loadingState" in room.$jazz)) {
-            return;
+            return room as JazzLoadedList;
         }
         if (room.$jazz.loadingState === "unauthorized") {
             throw new JazzWorldRoomError("denied", `Jazz room ${roomId} access is denied`);
@@ -683,6 +1282,10 @@ export class JazzRuntime {
             "unavailable",
             `Jazz room ${roomId} is unavailable (${room.$jazz.loadingState})`
         );
+    }
+
+    private async assertRoomAvailable(roomId: string): Promise<void> {
+        await this.loadRoom(roomId);
     }
 
     private async readDirectoryEntry(worldKey: string): Promise<JazzDirectoryEntryLike | undefined> {
@@ -821,6 +1424,7 @@ export class JazzRuntime {
             resolve: {
                 root: {
                     roomDirectory: true,
+                    roomTransitions: true,
                 },
             },
         });
@@ -828,11 +1432,18 @@ export class JazzRuntime {
         if (!loaded.root?.roomDirectory) {
             throw new Error("Jazz account room directory is unavailable after migration");
         }
+        if (!loaded.root.roomTransitions) {
+            throw new Error("Jazz account room transitions are unavailable after migration");
+        }
         return loaded.root;
     }
 
     private async getRoomDirectory(): Promise<JazzDirectoryRecordLike> {
         return (await this.ensureAccountRoot()).roomDirectory;
+    }
+
+    private async getRoomTransitions(): Promise<JazzDirectoryRecordLike> {
+        return (await this.ensureAccountRoot()).roomTransitions;
     }
 
     private extractAccount(manager: JazzContextManagerLike | undefined): JazzAccountLike {
@@ -870,6 +1481,27 @@ export class JazzRuntime {
             return false;
         }
         return typeof (value as { roomId?: unknown }).roomId === "string";
+    }
+
+    private isRoomTransition(value: unknown): value is JazzRoomTransitionLike {
+        if (!value || typeof value !== "object") {
+            return false;
+        }
+        const candidate = value as {
+            worldKey?: unknown;
+            sourceRoomId?: unknown;
+            targetRoomId?: unknown;
+            sourcePermissionModel?: unknown;
+            state?: unknown;
+        };
+        return (
+            typeof candidate.worldKey === "string" &&
+            typeof candidate.sourceRoomId === "string" &&
+            typeof candidate.targetRoomId === "string" &&
+            (candidate.sourcePermissionModel === "account-owned-v1" ||
+                candidate.sourcePermissionModel === "legacy-public-v0") &&
+            (candidate.state === "copying" || candidate.state === "completed")
+        );
     }
 
     private getJazzValueId(value: unknown): string | undefined {

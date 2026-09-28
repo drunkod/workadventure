@@ -3,10 +3,15 @@ import { JazzBrowserContextManager } from "jazz-tools/browser";
 import {
     JazzRuntime,
     JazzWorldRoomError,
+    type JazzLoadedItem,
+    type JazzLoadedList,
     type JazzWorldRoomRequest,
     type JazzWorldRoomResolution,
 } from "../../../../../src/front/Chat/Connection/Jazz/JazzRuntime";
-import { WorkAdventureJazzAccount } from "../../../../../src/front/Chat/Connection/Jazz/JazzSchemas";
+import {
+    JazzRoomDirectoryEntry,
+    WorkAdventureJazzAccount,
+} from "../../../../../src/front/Chat/Connection/Jazz/JazzSchemas";
 
 const localConfig = { policy: { mode: "local" as const } };
 const peerConfig = { policy: { mode: "peer" as const, peer: "ws://localhost:9000" } };
@@ -18,24 +23,111 @@ type TestStorage = {
     setItem: ReturnType<typeof vi.fn>;
 };
 
-type FakeDirectory = Record<string, unknown> & {
+type FakeRecord = Record<string, unknown> & {
     $jazz: {
         set: ReturnType<typeof vi.fn>;
         waitForSync: ReturnType<typeof vi.fn>;
     };
 };
 
-function fakeRoom(id = "room-created") {
-    return Object.assign([], {
+function fakeRecord(): FakeRecord {
+    const record = {
+        $jazz: {
+            set: vi.fn(),
+            waitForSync: vi.fn().mockResolvedValue(undefined),
+        },
+    } as FakeRecord;
+    record.$jazz.set.mockImplementation((key: string, value: unknown) => {
+        record[key] = value;
+    });
+    return record;
+}
+
+function fakeRoom(id = "room-created", owner: unknown = {}) {
+    const room = Object.assign([], {
         $isLoaded: true,
         $jazz: {
             id,
-            owner: {},
+            owner,
             push: vi.fn(),
             remove: vi.fn(),
             waitForSync: vi.fn().mockResolvedValue(undefined),
         },
     });
+    room.$jazz.push.mockImplementation((...items: unknown[]) => Array.prototype.push.apply(room, items));
+    room.$jazz.remove.mockImplementation((...indexes: number[]) => {
+        const sorted = [...indexes].sort((a, b) => b - a);
+        const removed: unknown[] = [];
+        for (const index of sorted) {
+            removed.unshift(...room.splice(index, 1));
+        }
+        return removed;
+    });
+    return room;
+}
+
+function fakeMessage(id: string, value: Record<string, unknown>): JazzLoadedItem {
+    const item = {
+        ...value,
+        $jazz: {
+            id,
+            owner: {},
+            set(key: string, nextValue: unknown) {
+                (item as Record<string, unknown>)[key] = nextValue;
+            },
+            waitForSync: vi.fn().mockResolvedValue(undefined),
+        },
+    };
+    return item as JazzLoadedItem;
+}
+
+function configureMigrationMessageCreation(runtime: JazzRuntime) {
+    let nextMessageId = 0;
+    let nextGroupId = 0;
+    let nextImageId = 0;
+    const groupCreate = vi.fn(() => ({
+        $jazz: { id: `co_zmessage-owner-${++nextGroupId}` },
+        addMember: vi.fn(),
+        getRoleOf: (accountId: string) => (accountId === "co_zstable-account" ? "admin" : "reader"),
+    }));
+    const coPlainTextCreate = vi.fn((text: string) => text);
+    const loadImageBySize = vi.fn().mockResolvedValue({
+        image: {
+            toBlob: () => new Blob(["migrated-image"], { type: "image/png" }),
+        },
+    });
+    const createImage = vi.fn().mockImplementation(() =>
+        Promise.resolve({
+            $jazz: {
+                id: `co_zmigrated-image-${++nextImageId}`,
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        })
+    );
+    const messageCreate = vi.fn((value: unknown, owner?: unknown) => {
+        const item = fakeMessage(`co_zmigrated-message-${++nextMessageId}`, value as Record<string, unknown>);
+        item.$jazz.owner = owner;
+        return item;
+    });
+
+    const internals = runtime as unknown as {
+        modules: Record<string, unknown>;
+        messageSchema: {
+            create: typeof messageCreate;
+            subscribe: ReturnType<typeof vi.fn>;
+        };
+    };
+    Object.assign(internals.modules, {
+        Group: { create: groupCreate },
+        CoPlainText: { create: coPlainTextCreate },
+        loadImageBySize,
+        createImage,
+    });
+    internals.messageSchema = {
+        create: messageCreate,
+        subscribe: vi.fn(),
+    };
+    return { groupCreate, coPlainTextCreate, loadImageBySize, createImage, messageCreate };
 }
 
 function fakeDirectoryEntry(
@@ -45,12 +137,27 @@ function fakeDirectoryEntry(
     return { roomId, permissionModel };
 }
 
+type TransitionRuntimeMethods = {
+    loadRoom: (roomId: string) => Promise<JazzLoadedList>;
+    getOrCreateRoomTransition: (input: Record<string, unknown>) => Promise<unknown>;
+    importRoomHistory: (
+        sourceRoomId: string,
+        sourceRoom: JazzLoadedList,
+        targetRoomId: string,
+        targetRoom: JazzLoadedList
+    ) => Promise<void>;
+    confirmRoomPersistence: (room: JazzLoadedList) => Promise<void>;
+    persistTransitionDirectoryEntry: (input: Record<string, unknown>) => Promise<unknown>;
+    completeRoomTransition: (transition: unknown) => Promise<void>;
+};
+
 describe("JazzRuntime identity and room-directory lifecycle", () => {
     let originalStorageDescriptor: PropertyDescriptor | undefined;
     let storage: TestStorage;
     let createContext: ReturnType<typeof vi.spyOn>;
     let getCurrentValue: ReturnType<typeof vi.spyOn>;
-    let directory: FakeDirectory;
+    let directory: FakeRecord;
+    let transitions: FakeRecord;
     let account: {
         $jazz: {
             id: string;
@@ -70,18 +177,15 @@ describe("JazzRuntime identity and room-directory lifecycle", () => {
             value: storage,
         });
 
-        directory = {
-            $jazz: {
-                set: vi.fn(),
-                waitForSync: vi.fn().mockResolvedValue(undefined),
-            },
-        };
+        directory = fakeRecord();
+        transitions = fakeRecord();
         account = {
             $jazz: {
                 id: "co_zstable-account",
                 ensureLoaded: vi.fn().mockResolvedValue({
                     root: {
                         roomDirectory: directory,
+                        roomTransitions: transitions,
                     },
                 }),
             },
@@ -194,13 +298,68 @@ describe("JazzRuntime identity and room-directory lifecycle", () => {
         expect(storage.getItem).not.toHaveBeenCalled();
     });
 
-    it("fails with a conflict instead of overwriting a directory entry with a different explicit room", async () => {
+    it("finalizes a matching transition journal after directory cutover without re-importing history", async () => {
+        const transition = {
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "account-owned-v1",
+            state: "copying",
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        directory[worldKey] = {
+            roomId: "co_zshared-room",
+            worldKey,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            permissionModel: "explicit-existing-v1",
+            createdAt: 2,
+            updatedAt: 2,
+            previousRoomId: "co_zlocal-room",
+            migrationTransitionId: "co_ztransition",
+            migratedAt: 2,
+            $jazz: { id: "co_zshared-directory-entry" },
+        };
+        transitions[worldKey] = transition;
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const assertRoomAvailable = vi
+            .spyOn(
+                runtime as unknown as { assertRoomAvailable: (roomId: string) => Promise<void> },
+                "assertRoomAvailable"
+            )
+            .mockResolvedValue(undefined);
+        const importHistory = vi.spyOn(runtime as unknown as TransitionRuntimeMethods, "importRoomHistory");
+
+        await expect(
+            runtime.resolveWorldRoom({ worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" })
+        ).resolves.toEqual({
+            status: "available",
+            roomId: "co_zshared-room",
+            source: "directory",
+            permissionModel: "explicit-existing-v1",
+        });
+        expect(assertRoomAvailable).toHaveBeenCalledWith("co_zshared-room");
+        expect(importHistory).not.toHaveBeenCalled();
+        expect(transition.$jazz.set).toHaveBeenCalledWith("state", "completed");
+        expect(transition.$jazz.waitForSync).toHaveBeenCalled();
+    });
+
+    it("keeps an existing explicit authority fail-closed against a different explicit room", async () => {
         directory[worldKey] = {
             roomId: "co_zdirectory-room",
             worldKey,
             schemaVersion: 1,
             worldKeyVersion: 1,
-            permissionModel: "account-owned-v1",
+            permissionModel: "explicit-existing-v1",
             createdAt: 1,
             updatedAt: 1,
             $jazz: { id: "co_zdirectory-entry" },
@@ -217,6 +376,496 @@ describe("JazzRuntime identity and room-directory lifecycle", () => {
             code: "conflict",
         } satisfies Partial<JazzWorldRoomError>);
         expect(storage.getItem).not.toHaveBeenCalled();
+    });
+
+    it("imports local history before cutting over to an explicit shared room", async () => {
+        directory[worldKey] = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            permissionModel: "account-owned-v1",
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-directory-entry" },
+        };
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const transitionRuntime = runtime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: (accountId: string) => (accountId === "co_zstable-account" ? "writer" : "reader"),
+        }) as unknown as JazzLoadedList;
+        const transition = {
+            schemaVersion: 1 as const,
+            worldKeyVersion: 1 as const,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "account-owned-v1" as const,
+            state: "copying" as const,
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        const events: string[] = [];
+        vi.spyOn(transitionRuntime, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        vi.spyOn(transitionRuntime, "getOrCreateRoomTransition").mockResolvedValue(transition);
+        vi.spyOn(transitionRuntime, "importRoomHistory").mockImplementation(() => {
+            events.push("import");
+            return Promise.resolve();
+        });
+        vi.spyOn(transitionRuntime, "confirmRoomPersistence").mockImplementation(() => {
+            events.push("target-sync");
+            return Promise.resolve();
+        });
+        vi.spyOn(transitionRuntime, "persistTransitionDirectoryEntry").mockImplementation(() => {
+            events.push("cutover");
+            return Promise.resolve({
+                roomId: "co_zshared-room",
+                permissionModel: "explicit-existing-v1",
+            });
+        });
+        vi.spyOn(transitionRuntime, "completeRoomTransition").mockImplementation(() => {
+            events.push("complete");
+            return Promise.resolve();
+        });
+
+        await expect(
+            runtime.resolveWorldRoom({
+                worldKey,
+                legacyStorageKey,
+                explicitRoomId: "co_zshared-room",
+                roomName: "Shared",
+            })
+        ).resolves.toEqual({
+            status: "available",
+            roomId: "co_zshared-room",
+            source: "explicit",
+            permissionModel: "explicit-existing-v1",
+        });
+        expect(events).toEqual(["import", "target-sync", "cutover", "complete"]);
+    });
+
+    it("serializes concurrent runtimes so only one imports history before shared cutover", async () => {
+        directory[worldKey] = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            permissionModel: "account-owned-v1",
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-directory-entry" },
+        };
+        const transition = {
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "account-owned-v1",
+            state: "copying",
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        transitions[worldKey] = transition;
+        const migratedEntry = {
+            $isLoaded: true,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            roomId: "co_zshared-room",
+            permissionModel: "explicit-existing-v1",
+            createdAt: 2,
+            updatedAt: 2,
+            previousRoomId: "co_zlocal-room",
+            migrationTransitionId: "co_ztransition",
+            migratedAt: 2,
+            $jazz: {
+                id: "co_zmigrated-entry",
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        vi.spyOn(JazzRoomDirectoryEntry, "getOrCreateUnique").mockResolvedValue(migratedEntry as never);
+
+        const firstRuntime = new JazzRuntime();
+        const secondRuntime = new JazzRuntime();
+        await Promise.all([firstRuntime.init(localConfig), secondRuntime.init(localConfig)]);
+        const firstInternals = firstRuntime as unknown as TransitionRuntimeMethods;
+        const secondInternals = secondRuntime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: () => "writer",
+        }) as unknown as JazzLoadedList;
+        vi.spyOn(firstInternals, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        vi.spyOn(secondInternals, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+
+        let releaseFirstImport!: () => void;
+        const firstImport = vi.spyOn(firstInternals, "importRoomHistory").mockImplementation(
+            () =>
+                new Promise<void>((resolve) => {
+                    releaseFirstImport = resolve;
+                })
+        );
+        const secondImport = vi.spyOn(secondInternals, "importRoomHistory").mockResolvedValue(undefined);
+        const request = { worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" };
+
+        const firstResolution = firstRuntime.resolveWorldRoom(request);
+        await vi.waitFor(() => expect(firstImport).toHaveBeenCalledTimes(1));
+
+        const secondResolution = secondRuntime.resolveWorldRoom(request);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(secondImport).not.toHaveBeenCalled();
+
+        releaseFirstImport();
+        await expect(firstResolution).resolves.toMatchObject({
+            status: "available",
+            roomId: "co_zshared-room",
+            permissionModel: "explicit-existing-v1",
+        });
+        await expect(secondResolution).resolves.toMatchObject({
+            status: "available",
+            roomId: "co_zshared-room",
+            permissionModel: "explicit-existing-v1",
+        });
+        expect(firstImport).toHaveBeenCalledTimes(1);
+        expect(secondImport).not.toHaveBeenCalled();
+        expect(directory[worldKey]).toBe(migratedEntry);
+    });
+
+    it("keeps the local directory mapping when history import fails before cutover", async () => {
+        const localEntry = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1 as const,
+            worldKeyVersion: 1 as const,
+            permissionModel: "legacy-public-v0" as const,
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-directory-entry" },
+        };
+        directory[worldKey] = localEntry;
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const transitionRuntime = runtime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: () => "writer",
+        }) as unknown as JazzLoadedList;
+        vi.spyOn(transitionRuntime, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        vi.spyOn(transitionRuntime, "getOrCreateRoomTransition").mockResolvedValue({
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "legacy-public-v0",
+            state: "copying",
+            $jazz: { id: "co_ztransition" },
+        } as never);
+        vi.spyOn(transitionRuntime, "importRoomHistory").mockRejectedValue(new Error("copy failed"));
+        const cutover = vi.spyOn(transitionRuntime, "persistTransitionDirectoryEntry");
+
+        await expect(
+            runtime.resolveWorldRoom({ worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" })
+        ).rejects.toThrow("copy failed");
+        expect(cutover).not.toHaveBeenCalled();
+        expect(directory[worldKey]).toBe(localEntry);
+    });
+
+    it("accepts Jazz writeOnly membership as sufficient target migration authority", async () => {
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: (accountId: string) => (accountId === "co_zstable-account" ? "writeOnly" : "reader"),
+        }) as unknown as JazzLoadedList;
+        const assertRoomWritable = (
+            runtime as unknown as {
+                assertRoomWritable: (room: JazzLoadedList, roomId: string) => void;
+            }
+        ).assertRoomWritable.bind(runtime);
+
+        expect(() => assertRoomWritable(targetRoom, "co_zshared-room")).not.toThrow();
+    });
+
+    it("fails before transition state or cutover when the explicit target is not writable", async () => {
+        const localEntry = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1 as const,
+            worldKeyVersion: 1 as const,
+            permissionModel: "account-owned-v1" as const,
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-directory-entry" },
+        };
+        directory[worldKey] = localEntry;
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const transitionRuntime = runtime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: () => "reader",
+        }) as unknown as JazzLoadedList;
+        vi.spyOn(transitionRuntime, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        const getTransition = vi.spyOn(transitionRuntime, "getOrCreateRoomTransition");
+        const cutover = vi.spyOn(transitionRuntime, "persistTransitionDirectoryEntry");
+
+        await expect(
+            runtime.resolveWorldRoom({ worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" })
+        ).rejects.toMatchObject({
+            code: "denied",
+        } satisfies Partial<JazzWorldRoomError>);
+        expect(getTransition).not.toHaveBeenCalled();
+        expect(cutover).not.toHaveBeenCalled();
+        expect(directory[worldKey]).toBe(localEntry);
+    });
+
+    it("rejects a different explicit target while a transition for the world is already recorded", async () => {
+        const localEntry = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1 as const,
+            worldKeyVersion: 1 as const,
+            permissionModel: "account-owned-v1" as const,
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-directory-entry" },
+        };
+        directory[worldKey] = localEntry;
+        transitions[worldKey] = {
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room-a",
+            sourcePermissionModel: "account-owned-v1",
+            state: "copying",
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const transitionRuntime = runtime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room-b", {
+            getRoleOf: () => "writer",
+        }) as unknown as JazzLoadedList;
+        vi.spyOn(transitionRuntime, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        const cutover = vi.spyOn(transitionRuntime, "persistTransitionDirectoryEntry");
+
+        await expect(
+            runtime.resolveWorldRoom({ worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room-b" })
+        ).rejects.toMatchObject({
+            code: "conflict",
+        } satisfies Partial<JazzWorldRoomError>);
+        expect(cutover).not.toHaveBeenCalled();
+        expect(directory[worldKey]).toBe(localEntry);
+    });
+
+    it("imports text and image history once and resumes by exact source provenance", async () => {
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const creation = configureMigrationMessageCreation(runtime);
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        sourceRoom.push(
+            fakeMessage("co_zsource-text", {
+                kind: "text",
+                text: "hello",
+                senderId: "legacy-user",
+                senderName: "Legacy",
+                authorAccountId: "co_zstable-account",
+                createdAt: 10,
+            }),
+            fakeMessage("co_zsource-image", {
+                kind: "image",
+                text: "photo.png",
+                senderId: "legacy-user",
+                senderName: "Legacy",
+                createdAt: 11,
+                image: { $jazz: { id: "co_zsource-image" } },
+                fileName: "photo.png",
+            })
+        );
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: () => "writer",
+        }) as unknown as JazzLoadedList;
+        const importHistory = (
+            runtime as unknown as {
+                importRoomHistory: (
+                    sourceRoomId: string,
+                    sourceRoom: JazzLoadedList,
+                    targetRoomId: string,
+                    targetRoom: JazzLoadedList
+                ) => Promise<void>;
+            }
+        ).importRoomHistory.bind(runtime);
+
+        await importHistory("co_zlocal-room", sourceRoom, "co_zshared-room", targetRoom);
+        await importHistory("co_zlocal-room", sourceRoom, "co_zshared-room", targetRoom);
+
+        expect(targetRoom).toHaveLength(2);
+        expect(targetRoom[0]).toMatchObject({
+            kind: "text",
+            text: "hello",
+            senderId: "legacy-user",
+            senderName: "Legacy",
+            authorAccountId: "co_zstable-account",
+            createdAt: 10,
+            migrationSourceRoomId: "co_zlocal-room",
+            migrationSourceMessageId: "co_zsource-text",
+        });
+        expect(targetRoom[1]).toMatchObject({
+            kind: "image",
+            text: "photo.png",
+            fileName: "photo.png",
+            migrationSourceRoomId: "co_zlocal-room",
+            migrationSourceMessageId: "co_zsource-image",
+            migrationSourceImageId: "co_zsource-image",
+        });
+        expect(creation.messageCreate).toHaveBeenCalledTimes(2);
+        expect(creation.loadImageBySize).toHaveBeenCalledTimes(1);
+        expect(creation.createImage).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails closed when target provenance matches but immutable message content differs", async () => {
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        configureMigrationMessageCreation(runtime);
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        sourceRoom.push(
+            fakeMessage("co_zsource-text", {
+                kind: "text",
+                text: "hello",
+                senderId: "user-a",
+                senderName: "User A",
+                createdAt: 10,
+            })
+        );
+        const targetRoom = fakeRoom("co_zshared-room") as unknown as JazzLoadedList;
+        targetRoom.push(
+            fakeMessage("co_ztarget-existing", {
+                kind: "text",
+                text: "different",
+                senderId: "user-a",
+                senderName: "User A",
+                createdAt: 10,
+                migrationSourceRoomId: "co_zlocal-room",
+                migrationSourceMessageId: "co_zsource-text",
+            })
+        );
+        const importHistory = (
+            runtime as unknown as {
+                importRoomHistory: (
+                    sourceRoomId: string,
+                    sourceRoom: JazzLoadedList,
+                    targetRoomId: string,
+                    targetRoom: JazzLoadedList
+                ) => Promise<void>;
+            }
+        ).importRoomHistory.bind(runtime);
+
+        await expect(importHistory("co_zlocal-room", sourceRoom, "co_zshared-room", targetRoom)).rejects.toMatchObject({
+            code: "conflict",
+        } satisfies Partial<JazzWorldRoomError>);
+        expect(targetRoom).toHaveLength(1);
+    });
+
+    it("cuts the directory over with previous-room and transition provenance only after persistence", async () => {
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        directory[worldKey] = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            permissionModel: "account-owned-v1",
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-entry" },
+        };
+        const transition = {
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        const migratedEntry = {
+            $isLoaded: true,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            roomId: "co_zshared-room",
+            permissionModel: "explicit-existing-v1",
+            createdAt: 20,
+            updatedAt: 20,
+            previousRoomId: "co_zlocal-room",
+            migrationTransitionId: "co_ztransition",
+            migratedAt: 20,
+            $jazz: {
+                id: "co_zmigrated-entry",
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        const getOrCreateUnique = vi
+            .spyOn(JazzRoomDirectoryEntry, "getOrCreateUnique")
+            .mockResolvedValue(migratedEntry as never);
+        const persist = (
+            runtime as unknown as {
+                persistTransitionDirectoryEntry: (input: Record<string, unknown>) => Promise<unknown>;
+            }
+        ).persistTransitionDirectoryEntry.bind(runtime);
+
+        await expect(
+            persist({
+                worldKey,
+                roomId: "co_zshared-room",
+                roomName: "Shared",
+                previousRoomId: "co_zlocal-room",
+                transition,
+            })
+        ).resolves.toBe(migratedEntry);
+
+        expect(getOrCreateUnique).toHaveBeenCalledWith(
+            expect.objectContaining({
+                value: expect.objectContaining({
+                    roomId: "co_zshared-room",
+                    permissionModel: "explicit-existing-v1",
+                    previousRoomId: "co_zlocal-room",
+                    migrationTransitionId: "co_ztransition",
+                }),
+            })
+        );
+        expect(directory[worldKey]).toBe(migratedEntry);
+        expect(migratedEntry.$jazz.waitForSync).toHaveBeenCalled();
+        expect(directory.$jazz.waitForSync).toHaveBeenCalled();
     });
 
     it("adopts the exact legacy room id and records migration provenance without creating a replacement", async () => {
