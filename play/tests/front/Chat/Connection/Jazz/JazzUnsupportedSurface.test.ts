@@ -42,7 +42,7 @@ describe("Jazz local supported surface", () => {
 
     it("rejects unsupported connection-level room and discovery operations", async () => {
         const connection = new JazzChatConnection({
-            roomStorageKey: "test",
+            worldKey: "http://play.workadventure.localhost/_/test/world",
             defaultRoomName: "Main",
             syncMode: "local",
         });
@@ -62,6 +62,7 @@ describe("Jazz local supported surface", () => {
         const connectionContext = {
             currentUser: user,
             getOrCreateUser: () => user,
+            isCurrentUserSender: () => true,
         };
         const room = new JazzChatRoom(connectionContext, {} as never, "main-room", "Main", "multiple");
 
@@ -83,7 +84,7 @@ describe("Jazz local supported surface", () => {
             sendText: vi.fn(),
         };
         const room = new JazzChatRoom(
-            { currentUser: user, getOrCreateUser: () => user },
+            { currentUser: user, getOrCreateUser: () => user, isCurrentUserSender: () => true },
             runtime as never,
             "main-room",
             "Main",

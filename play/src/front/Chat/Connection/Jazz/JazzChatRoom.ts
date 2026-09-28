@@ -16,7 +16,7 @@ import type {
     ChatUser,
     ModerationAction,
 } from "../ChatConnection";
-import { JazzRuntime } from "./JazzRuntime";
+import type { JazzRuntime } from "./JazzRuntime";
 import { JazzChatMessage } from "./JazzChatMessage";
 import { createJazzChatRoomMember } from "./JazzChatRoomMember";
 import { mapJazzMessageToChatMessage, type JazzLoadedItem, type JazzLoadedList } from "./schema";
@@ -30,13 +30,14 @@ type TypingMember = {
 export type JazzChatConnectionContext = {
     currentUser: ChatUser;
     getOrCreateUser: (chatId: string, username: string) => ChatUser;
+    isCurrentUserSender: (chatId: string) => boolean;
 };
 
 function toSafeString(value: unknown, fallback = ""): string {
     if (typeof value === "string") {
         return value;
     }
-    if (value !== null && value !== undefined) {
+    if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
         return String(value);
     }
     return fallback;
@@ -117,7 +118,7 @@ export class JazzChatRoom
                         if (!initializationSettled) {
                             initializationSettled = true;
                             signal?.removeEventListener("abort", abortInitialization);
-                            reject(error);
+                            reject(error instanceof Error ? error : new Error(String(error)));
                             return;
                         }
                         console.error(`Failed to sync Jazz room ${this.id} after initialization`, error);
@@ -127,12 +128,13 @@ export class JazzChatRoom
         });
     }
 
-    async destroy(): Promise<void> {
+    destroy(): Promise<void> {
         this.destroyed = true;
         this.syncVersion += 1;
         this.unsubscribeRoom?.();
         this.unsubscribeRoom = undefined;
         this.clearMessages();
+        return Promise.resolve();
     }
 
     sendMessage(message: string): void {
@@ -159,6 +161,7 @@ export class JazzChatRoom
         }
 
         for (const file of selectedFiles) {
+            // eslint-disable-next-line no-await-in-loop -- preserve the user's selected image order in the room timeline.
             await this.runtime.sendImage(this.id, file, {
                 text: file.name,
                 senderId: this.connection.currentUser.chatId,
@@ -284,7 +287,8 @@ export class JazzChatRoom
         const kindFromPayload = toSafeString(item.kind, imageDefinition ? "image" : "text");
         const kind = kindFromPayload === "image" ? "image" : "text";
         const createdAt = toSafeNumber(item.createdAt, Date.now());
-        const isMyMessage = senderId === this.connection.currentUser.chatId;
+        const isMyMessage = this.connection.isCurrentUserSender(senderId);
+        const canMutateMessage = this.runtime.canMutateMessage(item);
         const sender = this.connection.getOrCreateUser(senderId, senderName);
 
         let imageUrl: string | undefined;
@@ -306,6 +310,7 @@ export class JazzChatRoom
             messageProjection.content,
             createdAt,
             isMyMessage,
+            canMutateMessage,
             (messageId, newText) => this.runtime.editMessage(this.id, messageId, newText),
             (messageId) => this.runtime.removeMessage(this.id, messageId)
         );

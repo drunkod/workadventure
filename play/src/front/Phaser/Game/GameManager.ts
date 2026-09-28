@@ -44,6 +44,18 @@ import { GameScene } from "./GameScene";
 /**
  * This class should be responsible for any scene starting/stopping
  */
+export function getJazzRoomIdFromMetadata(metadata: unknown): string | undefined {
+    if (!metadata || typeof metadata !== "object") {
+        return undefined;
+    }
+    const roomId = (metadata as Record<string, unknown>).jazzRoomId;
+    if (typeof roomId !== "string") {
+        return undefined;
+    }
+    const normalized = roomId.trim();
+    return normalized || undefined;
+}
+
 export class GameManager {
     private playerName: string | null;
     private characterTextureIds: string[] | null;
@@ -352,13 +364,16 @@ export class GameManager {
         }
 
         if (JAZZ_CHAT_ENABLED) {
+            const metadataRoomId = getJazzRoomIdFromMetadata(this.startRoom?.metadata);
             const jazzChatConnection = new JazzChatConnection({
-                roomStorageKey: this.startRoom?.key ?? "default",
+                worldKey: this.startRoom?.key ?? "default",
                 defaultRoomName: this.startRoom?.roomName ?? "Jazz chat",
                 syncMode: JAZZ_SYNC_MODE,
                 syncPeer: JAZZ_SYNC_PEER && JAZZ_SYNC_PEER.trim() !== "" ? JAZZ_SYNC_PEER : undefined,
                 apiKey: JAZZ_API_KEY && JAZZ_API_KEY.trim() !== "" ? JAZZ_API_KEY : undefined,
-                globalRoomId: JAZZ_GLOBAL_ROOM_ID && JAZZ_GLOBAL_ROOM_ID.trim() !== "" ? JAZZ_GLOBAL_ROOM_ID : undefined,
+                globalRoomId:
+                    metadataRoomId ??
+                    (JAZZ_GLOBAL_ROOM_ID && JAZZ_GLOBAL_ROOM_ID.trim() !== "" ? JAZZ_GLOBAL_ROOM_ID : undefined),
             });
             this._chatConnection = jazzChatConnection;
             this.chatConnectionPromise = jazzChatConnection.init().then(() => jazzChatConnection);

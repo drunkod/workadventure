@@ -3,7 +3,9 @@ import { get } from "svelte/store";
 
 const mocks = vi.hoisted(() => ({
     runtimeInit: vi.fn(),
-    resolveRoomId: vi.fn(),
+    getAccountId: vi.fn(),
+    resolveWorldRoom: vi.fn(),
+    provisionWorldRoom: vi.fn(),
     subscribeRoom: vi.fn(),
     runtimeDestroy: vi.fn(),
     unsubscribe: vi.fn(),
@@ -11,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../../../../src/front/Connection/LocalUserStore", () => ({
     localUserStore: {
-        getLocalUser: () => undefined,
+        getLocalUser: () => ({ uuid: "wa-user-1", email: "wa@example.test" }),
         getChatId: () => "test-chat-id",
         getName: () => "Test User",
     },
@@ -23,8 +25,16 @@ vi.mock("../../../../../src/front/Chat/Connection/Jazz/JazzRuntime", () => ({
             return mocks.runtimeInit(config);
         }
 
-        resolveRoomId(storageKey: string, explicitRoomId?: string) {
-            return mocks.resolveRoomId(storageKey, explicitRoomId);
+        getAccountId() {
+            return mocks.getAccountId();
+        }
+
+        resolveWorldRoom(request: unknown) {
+            return mocks.resolveWorldRoom(request);
+        }
+
+        provisionWorldRoom(request: unknown) {
+            return mocks.provisionWorldRoom(request);
         }
 
         subscribeRoom(roomId: string, callback: (room: unknown) => void) {
@@ -63,11 +73,14 @@ function unloadedRoom() {
     });
 }
 
-function createConnection() {
+function createConnection(
+    overrides: Partial<ConstructorParameters<typeof JazzChatConnection>[0]> = {}
+) {
     return new JazzChatConnection({
-        roomStorageKey: "test",
+        worldKey: "http://play.workadventure.localhost/_/test/world",
         defaultRoomName: "Main",
         syncMode: "local",
+        ...overrides,
     });
 }
 
@@ -75,7 +88,23 @@ describe("JazzChatConnection lifecycle", () => {
     beforeEach(() => {
         vi.useRealTimers();
         mocks.runtimeInit.mockReset().mockResolvedValue(undefined);
-        mocks.resolveRoomId.mockReset().mockResolvedValue("main-room");
+        mocks.getAccountId.mockReset().mockReturnValue("jazz-account-1");
+        mocks.resolveWorldRoom
+            .mockReset()
+            .mockResolvedValue({
+                status: "available",
+                roomId: "main-room",
+                source: "directory",
+                permissionModel: "account-owned-v1",
+            });
+        mocks.provisionWorldRoom
+            .mockReset()
+            .mockResolvedValue({
+                status: "available",
+                roomId: "main-room",
+                source: "provisioned",
+                permissionModel: "account-owned-v1",
+            });
         mocks.unsubscribe.mockReset();
         mocks.runtimeDestroy.mockReset();
         mocks.subscribeRoom.mockReset().mockImplementation((_roomId, callback) => {
@@ -96,13 +125,102 @@ describe("JazzChatConnection lifecycle", () => {
         await Promise.all([first, second]);
 
         expect(mocks.runtimeInit).toHaveBeenCalledTimes(1);
-        expect(mocks.resolveRoomId).toHaveBeenCalledTimes(1);
+        expect(mocks.resolveWorldRoom).toHaveBeenCalledTimes(1);
         expect(mocks.subscribeRoom).toHaveBeenCalledTimes(1);
         expect(get(connection.connectionStatus)).toBe("ONLINE");
 
         await connection.init();
         expect(mocks.runtimeInit).toHaveBeenCalledTimes(1);
         expect(mocks.subscribeRoom).toHaveBeenCalledTimes(1);
+    });
+
+    it("uses the persisted Jazz account id as the current chat identity and preserves the WorkAdventure UUID separately", async () => {
+        const connection = createConnection();
+
+        await connection.init();
+
+        expect(connection.currentUser.chatId).toBe("jazz-account-1");
+        expect(connection.currentUser.uuid).toBe("wa-user-1");
+        expect(connection.currentUser.username).toBe("Test User");
+    });
+
+    it("keeps previous local chat identities as presentation aliases only", async () => {
+        const connection = createConnection();
+
+        await connection.init();
+
+        expect(connection.isCurrentUserSender("jazz-account-1")).toBe(true);
+        expect(connection.isCurrentUserSender("test-chat-id")).toBe(true);
+        expect(connection.isCurrentUserSender("wa-user-1")).toBe(true);
+        expect(connection.isCurrentUserSender("someone-else")).toBe(false);
+    });
+
+    it("provisions only after room resolution reports the world as unmapped in local mode", async () => {
+        mocks.resolveWorldRoom.mockResolvedValueOnce({ status: "unmapped" });
+        const connection = createConnection();
+
+        await connection.init();
+
+        expect(mocks.resolveWorldRoom).toHaveBeenCalledWith({
+            worldKey: "http://play.workadventure.localhost/_/test/world",
+            legacyStorageKey: "wa:jazz:main:http___play_workadventure_localhost___test_world",
+            explicitRoomId: undefined,
+            roomName: "Main",
+        });
+        expect(mocks.provisionWorldRoom).toHaveBeenCalledTimes(1);
+        expect(mocks.subscribeRoom).toHaveBeenCalledWith("main-room", expect.any(Function));
+    });
+
+    it("refuses private first-room provisioning when peer sync has no authoritative world mapping", async () => {
+        mocks.resolveWorldRoom.mockResolvedValueOnce({ status: "unmapped" });
+        const connection = createConnection({
+            syncMode: "peer",
+            syncPeer: "ws://localhost:9000",
+        });
+
+        await expect(connection.init()).rejects.toThrow("has no authoritative room mapping");
+
+        expect(mocks.provisionWorldRoom).not.toHaveBeenCalled();
+        expect(mocks.subscribeRoom).not.toHaveBeenCalled();
+        expect(get(connection.connectionStatus)).toBe("ON_ERROR");
+    });
+
+    it("rejects account-private directory mappings when peer sync is enabled", async () => {
+        mocks.resolveWorldRoom.mockResolvedValueOnce({
+            status: "available",
+            roomId: "local-private-room",
+            source: "directory",
+            permissionModel: "account-owned-v1",
+        });
+        const connection = createConnection({
+            syncMode: "peer",
+            syncPeer: "ws://localhost:9000",
+        });
+
+        await expect(connection.init()).rejects.toThrow("an explicit shared room is required");
+
+        expect(mocks.provisionWorldRoom).not.toHaveBeenCalled();
+        expect(mocks.subscribeRoom).not.toHaveBeenCalled();
+    });
+
+    it("accepts an explicitly shared room mapping when peer sync is enabled", async () => {
+        mocks.resolveWorldRoom.mockResolvedValueOnce({
+            status: "available",
+            roomId: "shared-room",
+            source: "explicit",
+            permissionModel: "explicit-existing-v1",
+        });
+        const connection = createConnection({
+            syncMode: "peer",
+            syncPeer: "ws://localhost:9000",
+            globalRoomId: "shared-room",
+        });
+
+        await expect(connection.init()).resolves.toBeUndefined();
+
+        expect(mocks.provisionWorldRoom).not.toHaveBeenCalled();
+        expect(mocks.subscribeRoom).toHaveBeenCalledWith("shared-room", expect.any(Function));
+        expect(get(connection.connectionStatus)).toBe("ONLINE");
     });
 
     it("does not report ONLINE until the real room subscription is loaded and usable", async () => {
@@ -167,7 +285,7 @@ describe("JazzChatConnection lifecycle", () => {
         const connection = createConnection();
 
         const init = connection.init();
-        await vi.runAllTicks();
+        vi.runAllTicks();
         await init;
 
         expect(get(connection.connectionStatus)).toBe("ONLINE");
@@ -175,16 +293,23 @@ describe("JazzChatConnection lifecycle", () => {
     });
 
     it("clears only a failed connection attempt so an equivalent retry can succeed", async () => {
-        mocks.resolveRoomId.mockRejectedValueOnce(new Error("pointer read denied")).mockResolvedValueOnce("main-room");
+        mocks.resolveWorldRoom
+            .mockRejectedValueOnce(new Error("directory read denied"))
+            .mockResolvedValueOnce({
+                status: "available",
+                roomId: "main-room",
+                source: "directory",
+                permissionModel: "account-owned-v1",
+            });
         const connection = createConnection();
 
-        await expect(connection.init()).rejects.toThrow("pointer read denied");
+        await expect(connection.init()).rejects.toThrow("directory read denied");
         expect(get(connection.connectionStatus)).toBe("ON_ERROR");
 
         await expect(connection.init()).resolves.toBeUndefined();
         expect(get(connection.connectionStatus)).toBe("ONLINE");
         expect(mocks.runtimeInit).toHaveBeenCalledTimes(2);
-        expect(mocks.resolveRoomId).toHaveBeenCalledTimes(2);
+        expect(mocks.resolveWorldRoom).toHaveBeenCalledTimes(2);
         expect(mocks.subscribeRoom).toHaveBeenCalledTimes(1);
     });
 });

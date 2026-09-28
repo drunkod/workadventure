@@ -13,12 +13,14 @@ export type JazzLoadedItem = {
     $jazz: {
         id: string;
         owner: unknown;
+        createdBy?: string;
         set: (key: string, value: unknown) => void;
     };
     kind?: unknown;
     text?: unknown;
     senderId?: unknown;
     senderName?: unknown;
+    authorAccountId?: unknown;
     createdAt?: unknown;
     image?: unknown;
     fileName?: unknown;
@@ -56,6 +58,7 @@ export function createJazzSchemas(co: JazzSchemaCo, z: JazzSchemaZ): { messageSc
         text: co.plainText(),
         senderId: z.string(),
         senderName: z.string(),
+        authorAccountId: z.string().optional(),
         createdAt: z.number(),
         image: co.optional(co.image()),
         fileName: z.string().optional(),
@@ -75,7 +78,11 @@ export function mapJazzMessageToChatMessage(input: JazzToChatMessageInput): {
     content: ChatMessageContent;
 } {
     const body =
-        typeof input.text === "string" ? input.text : input.text !== null && input.text !== undefined ? String(input.text) : "";
+        typeof input.text === "string"
+            ? input.text
+            : typeof input.text === "number" || typeof input.text === "boolean" || typeof input.text === "bigint"
+              ? String(input.text)
+              : "";
     const isImageMessage = input.kind === "image" || (!!input.imageUrl && input.kind !== "text");
     if (isImageMessage && input.imageUrl) {
         return {

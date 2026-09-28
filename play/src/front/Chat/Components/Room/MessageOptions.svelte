@@ -28,7 +28,9 @@
     }
 
     let content = $derived(message.content);
-    let isMyMessage = $derived(message.isMyMessage);
+    let canEdit = $derived(
+        "canEdit" in message && typeof message.canEdit === "boolean" ? message.canEdit : message.isMyMessage
+    );
     let type = $derived(message.type);
     let canDelete = $derived(message.canDelete);
 </script>
@@ -52,7 +54,7 @@
         <IconArrowBackUp font-size={16} />
     </button>
     <EmojiButton on:change={addReaction} {messageRef} />
-    {#if isMyMessage && type === "text"}
+    {#if canEdit && type === "text"}
         <button
             class="p-0 m-0 text-white/50 hover:text-white transition-all hover:cursor-pointer flex"
             data-testid="editMessageButton"

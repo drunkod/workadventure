@@ -14,11 +14,18 @@ import type {
 
 type RuntimeInternals = {
     modules: {
+        Group: {
+            create: () => {
+                addMember: ReturnType<typeof vi.fn>;
+                getRoleOf: (accountId: string) => string | undefined;
+            };
+        };
         CoPlainText: { create: (text: string) => string };
         createImage: (file: File, options?: unknown) => Promise<unknown>;
     };
     messageSchema: JazzSchema;
     roomSchema: JazzSchema;
+    account: { $jazz: { id: string } };
 };
 
 function createLoadedRoom(): JazzLoadedList {
@@ -78,7 +85,14 @@ function configureRuntime(runtime: JazzRuntime) {
     const internals = runtime as unknown as RuntimeInternals;
     internals.roomSchema = roomSchema;
     internals.messageSchema = createMessageSchema();
+    internals.account = { $jazz: { id: "user-1" } };
     internals.modules = {
+        Group: {
+            create: () => ({
+                addMember: vi.fn(),
+                getRoleOf: (accountId: string) => (accountId === "user-1" ? "admin" : "reader"),
+            }),
+        },
         CoPlainText: { create: (text: string) => text },
         createImage: vi.fn().mockResolvedValue({ id: "image-1" }),
     };
@@ -103,6 +117,7 @@ function createConnection(): JazzChatConnectionContext {
     return {
         currentUser,
         getOrCreateUser: () => currentUser,
+        isCurrentUserSender: (chatId) => chatId === "user-1" || chatId === "legacy-user-1",
     };
 }
 
@@ -124,7 +139,7 @@ describe("JazzChatRoom local mutation live projection", () => {
         runtime = new JazzRuntime();
         loadedRoom = createLoadedRoom();
         const configured = configureRuntime(runtime);
-        emit = configured.emit;
+        emit = (value) => configured.emit(value);
         unsubscribe = configured.unsubscribe;
         room = new JazzChatRoom(createConnection(), runtime, "room-1", "Jazz chat", "multiple");
 
@@ -138,6 +153,9 @@ describe("JazzChatRoom local mutation live projection", () => {
         await runtime.sendText("room-1", payload);
         await vi.waitFor(() => expect(room.messages).toHaveLength(1));
         expect(get(room.messages[0].content).body).toBe("hello");
+        expect(room.messages[0].isMyMessage).toBe(true);
+        expect(room.messages[0].canEdit).toBe(true);
+        expect(get(room.messages[0].canDelete)).toBe(true);
 
         await runtime.sendImage(
             "room-1",
@@ -159,6 +177,34 @@ describe("JazzChatRoom local mutation live projection", () => {
         expect(get(room.messages[0].content).body).toBe("local-first.png");
     });
 
+    it("keeps legacy self-authored history attributed to me but read-only", async () => {
+        const editSpy = vi.spyOn(runtime, "editMessage");
+        const removeSpy = vi.spyOn(runtime, "removeMessage");
+        loadedRoom.$jazz.push(
+            createMessageSchema().create(
+                {
+                    kind: "text",
+                    text: "legacy message",
+                    senderId: "legacy-user-1",
+                    senderName: "User",
+                    createdAt: 1,
+                },
+                loadedRoom.$jazz.owner
+            ) as JazzLoadedItem
+        );
+
+        emit(loadedRoom);
+        await vi.waitFor(() => expect(room.messages).toHaveLength(1));
+        const legacyMessage = room.messages[0];
+        expect(legacyMessage.isMyMessage).toBe(true);
+        expect(legacyMessage.canEdit).toBe(false);
+        expect(get(legacyMessage.canDelete)).toBe(false);
+        await expect(legacyMessage.edit("blocked")).rejects.toThrow("read-only");
+        legacyMessage.remove();
+        expect(editSpy).not.toHaveBeenCalled();
+        expect(removeSpy).not.toHaveBeenCalled();
+    });
+
     it("does not repopulate the room after destroy", async () => {
         await runtime.sendText("room-1", payload);
         await vi.waitFor(() => expect(room.messages).toHaveLength(1));
@@ -177,7 +223,12 @@ describe("JazzChatRoom local mutation live projection", () => {
         let resolveImage!: (url: string | undefined) => void;
         const resolveImageUrl = vi
             .spyOn(runtime, "resolveImageUrl")
-            .mockImplementation(() => new Promise((resolve) => (resolveImage = resolve)));
+            .mockImplementation(
+                () =>
+                    new Promise((resolve) => {
+                        resolveImage = resolve;
+                    })
+            );
 
         loadedRoom.$jazz.push(
             createMessageSchema().create(

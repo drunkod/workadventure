@@ -8,11 +8,18 @@ import type {
 
 type RuntimeInternals = {
     modules: {
+        Group: {
+            create: () => {
+                addMember: ReturnType<typeof vi.fn>;
+                getRoleOf: (accountId: string) => string | undefined;
+            };
+        };
         CoPlainText: { create: (text: string) => string };
         createImage: (file: File, options?: unknown) => Promise<unknown>;
     };
     messageSchema: JazzSchema;
     roomSchema: JazzSchema;
+    account: { $jazz: { id: string } };
 };
 
 function createLoadedRoom(): JazzLoadedList {
@@ -69,8 +76,15 @@ function configureRuntime(runtime: JazzRuntime, room: JazzLoadedList) {
     const internals = runtime as unknown as RuntimeInternals;
     internals.roomSchema = roomSchema;
     internals.messageSchema = createMessageSchema();
+    internals.account = { $jazz: { id: "user-1" } };
     internals.modules = {
-        CoPlainText: { create: (text: string) => text },
+        Group: {
+            create: () => ({
+                addMember: vi.fn(),
+                getRoleOf: (accountId: string) => (accountId === "user-1" ? "admin" : "reader"),
+            }),
+        },
+        CoPlainText: { create: vi.fn((text: string) => text) },
         createImage: vi.fn().mockResolvedValue({ id: "image-1" }),
     };
 
@@ -91,22 +105,26 @@ const payload = {
     createdAt: 1,
 };
 
+function createObserver() {
+    return vi.fn((_room: JazzLoadedList | undefined) => undefined);
+}
+
 describe("JazzRuntime local mutation projection", () => {
     let runtime: JazzRuntime;
     let room: JazzLoadedList;
     let emit!: (value: JazzLoadedList | undefined) => void;
     let subscribe: ReturnType<typeof vi.fn>;
     let unsubscribe: ReturnType<typeof vi.fn>;
-    let observer: ReturnType<typeof vi.fn>;
+    let observer: ReturnType<typeof createObserver>;
 
     beforeEach(() => {
         runtime = new JazzRuntime();
         room = createLoadedRoom();
         const configured = configureRuntime(runtime, room);
-        emit = configured.emit;
+        emit = (value) => configured.emit(value);
         subscribe = configured.subscribe;
         unsubscribe = configured.unsubscribe;
-        observer = vi.fn();
+        observer = createObserver();
         runtime.subscribeRoom("room-1", observer);
         emit(room);
         expect(observer).toHaveBeenCalledTimes(1);
@@ -115,6 +133,7 @@ describe("JazzRuntime local mutation projection", () => {
     it("notifies the active room projection after text and image pushes", async () => {
         await runtime.sendText("room-1", payload);
         expect(room).toHaveLength(1);
+        expect(room[0].authorAccountId).toBe("user-1");
         expect(observer).toHaveBeenCalledTimes(2);
         expect(observer).toHaveBeenLastCalledWith(room);
 
@@ -129,22 +148,55 @@ describe("JazzRuntime local mutation projection", () => {
     });
 
     it("notifies only successful edit and remove mutations", async () => {
-        const item = createMessageSchema().create(payload, room.$jazz.owner) as JazzLoadedItem;
-        room.$jazz.push(item);
+        await runtime.sendText("room-1", payload);
+        const item = room[0];
+        expect(item.authorAccountId).toBe("user-1");
+        expect(observer).toHaveBeenCalledTimes(2);
 
         await runtime.editMessage("room-1", item.$jazz.id, "edited");
         expect(item.text).toBe("edited");
-        expect(observer).toHaveBeenCalledTimes(2);
+        expect((runtime as unknown as RuntimeInternals).modules.CoPlainText.create).toHaveBeenLastCalledWith(
+            "edited",
+            item.$jazz.owner
+        );
+        expect(observer).toHaveBeenCalledTimes(3);
 
         await runtime.editMessage("room-1", "missing", "ignored");
-        expect(observer).toHaveBeenCalledTimes(2);
+        expect(observer).toHaveBeenCalledTimes(3);
 
         await runtime.removeMessage("room-1", item.$jazz.id);
         expect(room).toHaveLength(0);
-        expect(observer).toHaveBeenCalledTimes(3);
+        expect(observer).toHaveBeenCalledTimes(4);
 
         await runtime.removeMessage("room-1", "missing");
-        expect(observer).toHaveBeenCalledTimes(3);
+        expect(observer).toHaveBeenCalledTimes(4);
+    });
+
+    it("rejects mutation when only the legacy sender string matches the current user", async () => {
+        const legacyItem = createMessageSchema().create(payload, room.$jazz.owner) as JazzLoadedItem;
+        room.$jazz.push(legacyItem);
+
+        expect(() => runtime.editMessage("room-1", legacyItem.$jazz.id, "blocked")).toThrow(
+            "not authorized"
+        );
+        await expect(runtime.removeMessage("room-1", legacyItem.$jazz.id)).rejects.toThrow("not authorized");
+        expect(legacyItem.text).toBe("hello");
+        expect(room).toHaveLength(1);
+        expect(observer).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects a forged author marker without Jazz write permission", async () => {
+        const forgedItem = createMessageSchema().create(
+            { ...payload, authorAccountId: "user-1" },
+            { getRoleOf: () => "reader" }
+        ) as JazzLoadedItem;
+        room.$jazz.push(forgedItem);
+
+        expect(() => runtime.editMessage("room-1", forgedItem.$jazz.id, "blocked")).toThrow("not authorized");
+        await expect(runtime.removeMessage("room-1", forgedItem.$jazz.id)).rejects.toThrow("not authorized");
+        expect(forgedItem.text).toBe("hello");
+        expect(room).toHaveLength(1);
+        expect(observer).toHaveBeenCalledTimes(1);
     });
 
     it("preserves the existing active subscription when replacement setup fails", async () => {

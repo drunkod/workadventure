@@ -138,8 +138,16 @@ vi.mock("../../../../src/front/Utils/RandomNameGenerator", () => ({
     generateRandomName: () => "Test User",
 }));
 
-import { GameManager } from "../../../../src/front/Phaser/Game/GameManager";
+import { GameManager, getJazzRoomIdFromMetadata } from "../../../../src/front/Phaser/Game/GameManager";
+
 describe("GameManager Jazz provider policy", () => {
+    it("reads a trimmed world-scoped Jazz room id from resolved room metadata", () => {
+        expect(getJazzRoomIdFromMetadata({ jazzRoomId: "  co_zshared-world  " })).toBe("co_zshared-world");
+        expect(getJazzRoomIdFromMetadata({ jazzRoomId: "" })).toBeUndefined();
+        expect(getJazzRoomIdFromMetadata({ jazzRoomId: 42 })).toBeUndefined();
+        expect(getJazzRoomIdFromMetadata(undefined)).toBeUndefined();
+    });
+
     beforeEach(() => {
         mocks.runtimeInit.mockReset().mockRejectedValue(new Error("runtime should not be reached for invalid policy"));
         mocks.matrixConstructor.mockReset();

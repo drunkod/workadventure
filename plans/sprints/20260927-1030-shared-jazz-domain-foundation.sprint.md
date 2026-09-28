@@ -3,7 +3,7 @@
 > **Status**: Approved
 > **Slug**: shared-jazz-domain-foundation
 > **Created**: 2026-09-27 10:30
-> **Updated**: 2026-09-27 10:33
+> **Updated**: 2026-09-28 11:39
 > **Source PRD**: none; scoped directly from the accepted Local First baseline and the next-sprint product direction
 > **Source Spec**: `docs/spec.md`
 > **Backlog Schema**: 2
@@ -96,7 +96,7 @@ or active plan Task Breakdown.
 
 | # | ID | Status | Task | Mode | Acceptance | Plan |
 |---|----|--------|------|------|------------|------|
-| 1 | 9d65fd9600e915fe68db7821b503d1e3dee7882d2b49266b272bb83b50a1801e | [ ] | define-stable-jazz-identity-and-persistent-room-directory | contract | Same persisted account + canonical world resolves the same authorized Jazz room after reload; a valid legacy local pointer migrates without history loss; missing/inaccessible/denied rooms fail closed without silently creating replacements; focused tests prove private directory vs shared room boundaries. | (pending) |
+| 1 | 9d65fd9600e915fe68db7821b503d1e3dee7882d2b49266b272bb83b50a1801e | [x] | define-stable-jazz-identity-and-persistent-room-directory | contract | Same persisted account + canonical world resolves the same authorized Jazz room after reload; a valid legacy local pointer migrates without history loss; missing/inaccessible/denied rooms fail closed without silently creating replacements; focused tests prove private directory vs shared room boundaries. | `plans/archive/plan-20260927-1031-define-stable-jazz-identity-and-persistent-room-directory.md` |
 
 ## Execution Log
 
@@ -104,3 +104,4 @@ Keep this section last; `repo-harness run sprint-backlog complete-task` appends 
 
 | When | Task | Plan | Result |
 |------|------|------|--------|
+| 2026-09-28 11:39 | define-stable-jazz-identity-and-persistent-room-directory | `plans/archive/plan-20260927-1031-define-stable-jazz-identity-and-persistent-room-directory.md` | done |

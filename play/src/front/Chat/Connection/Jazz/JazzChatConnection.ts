@@ -2,7 +2,6 @@ import { AvailabilityStatus } from "@workadventure/messages";
 import { MapStore } from "@workadventure/store-utils";
 import type { Readable, Writable } from "svelte/store";
 import { derived, get, readable, writable } from "svelte/store";
-import { v4 as uuidv4 } from "uuid";
 import { localUserStore } from "../../../Connection/LocalUserStore";
 import type {
     ChatConnectionInterface,
@@ -18,7 +17,7 @@ import { JazzRuntime } from "./JazzRuntime";
 import { resolveJazzSyncPolicy } from "./JazzSyncPolicy";
 
 export interface JazzChatConnectionOptions {
-    roomStorageKey: string;
+    worldKey: string;
     defaultRoomName: string;
     syncMode?: string;
     syncPeer?: string;
@@ -36,12 +35,21 @@ export class JazzChatConnection implements ChatConnectionInterface {
     private readonly roomList = new MapStore<string, JazzChatRoom>();
     private readonly usersById = new Map<string, ChatUser>();
     private readonly directRoomsByUserId = new Map<string, JazzChatRoom>();
+    private readonly legacyCurrentUserIds = new Set<string>();
     private readonly roomsStore = writable<JazzChatRoom[]>([]);
     private readonly directRoomsStore = writable<JazzChatRoom[]>([]);
     private readonly invitationStore = writable<JazzChatRoom[]>([]);
     private initAttempt: Promise<void> | undefined;
 
-    readonly currentUser: ChatUser;
+    private currentUserValue: ChatUser | undefined;
+
+    get currentUser(): ChatUser {
+        if (!this.currentUserValue) {
+            throw new Error("Jazz current user is unavailable before initialization");
+        }
+        return this.currentUserValue;
+    }
+
     connectionStatus: Writable<ConnectionStatus> = writable("CONNECTING");
     directRooms: Readable<ChatRoom[]> = this.directRoomsStore;
     rooms: Readable<(ChatRoom & ChatRoomMembershipManagement)[]> = this.roomsStore;
@@ -58,8 +66,10 @@ export class JazzChatConnection implements ChatConnectionInterface {
     hasUnreadMessages: Readable<boolean>;
 
     constructor(private readonly options: JazzChatConnectionOptions) {
-        this.currentUser = this.createCurrentUser();
-        this.usersById.set(this.currentUser.chatId, this.currentUser);
+        const localUser = localUserStore.getLocalUser();
+        const legacyChatId = localUserStore.getChatId();
+        if (legacyChatId) this.legacyCurrentUserIds.add(legacyChatId);
+        if (localUser?.uuid) this.legacyCurrentUserIds.add(localUser.uuid);
 
         this.nbUnreadRoomsMessages = derived(this.roomsStore, (rooms) =>
             rooms.reduce((sum, room) => sum + get(room.unreadNotificationCount), 0)
@@ -92,19 +102,50 @@ export class JazzChatConnection implements ChatConnectionInterface {
         let room: JazzChatRoom | undefined;
         const abortController = new AbortController();
         try {
+            const syncPolicy = resolveJazzSyncPolicy({
+                mode: this.options.syncMode,
+                peer: this.options.syncPeer,
+                apiKey: this.options.apiKey,
+            });
             await this.runtime.init({
-                policy: resolveJazzSyncPolicy({
-                    mode: this.options.syncMode,
-                    peer: this.options.syncPeer,
-                    apiKey: this.options.apiKey,
-                }),
+                policy: syncPolicy,
             });
 
-            const mainRoomId = await this.runtime.resolveRoomId(
-                `wa:jazz:main:${normalizeStorageKey(this.options.roomStorageKey)}`,
-                this.options.globalRoomId
+            this.currentUserValue = this.createCurrentUser(this.runtime.getAccountId());
+            this.usersById.set(this.currentUser.chatId, this.currentUser);
+
+            const roomRequest = {
+                worldKey: this.options.worldKey,
+                legacyStorageKey: `wa:jazz:main:${normalizeStorageKey(this.options.worldKey)}`,
+                explicitRoomId: this.options.globalRoomId,
+                roomName: this.options.defaultRoomName,
+            };
+            const resolvedRoom = await this.runtime.resolveWorldRoom(roomRequest);
+            let availableRoom = resolvedRoom;
+            if (resolvedRoom.status === "unmapped") {
+                if (syncPolicy.mode !== "local") {
+                    throw new Error(
+                        `Jazz shared world ${this.options.worldKey} has no authoritative room mapping; configure an explicit shared room before enabling ${syncPolicy.mode} sync`
+                    );
+                }
+                availableRoom = await this.runtime.provisionWorldRoom(roomRequest);
+            }
+            if (availableRoom.status !== "available") {
+                throw new Error(`Jazz world ${this.options.worldKey} did not resolve to a room`);
+            }
+            if (syncPolicy.mode !== "local" && availableRoom.permissionModel !== "explicit-existing-v1") {
+                throw new Error(
+                    `Jazz shared world ${this.options.worldKey} resolved only to ${availableRoom.permissionModel}; an explicit shared room is required before enabling ${syncPolicy.mode} sync`
+                );
+            }
+
+            room = new JazzChatRoom(
+                this,
+                this.runtime,
+                availableRoom.roomId,
+                this.options.defaultRoomName,
+                "multiple"
             );
-            room = new JazzChatRoom(this, this.runtime, mainRoomId, this.options.defaultRoomName, "multiple");
             let timeoutId: ReturnType<typeof setTimeout> | undefined;
             const timeout = new Promise<never>((_, reject) => {
                 timeoutId = setTimeout(() => {
@@ -133,28 +174,28 @@ export class JazzChatConnection implements ChatConnectionInterface {
         }
     }
 
-    async createRoom(roomOptions: CreateRoomOptions): Promise<{ room_id: string }> {
+    createRoom(roomOptions: CreateRoomOptions): Promise<{ room_id: string }> {
         void roomOptions;
-        throw new Error("Jazz local mode does not support creating rooms");
+        return Promise.reject(new Error("Jazz local mode does not support creating rooms"));
     }
 
-    async createFolder(roomOptions: CreateRoomOptions): Promise<{ room_id: string }> {
+    createFolder(roomOptions: CreateRoomOptions): Promise<{ room_id: string }> {
         void roomOptions;
-        throw new Error("Jazz local mode does not support creating folders");
+        return Promise.reject(new Error("Jazz local mode does not support creating folders"));
     }
 
-    async createDirectRoom(userChatId: string): Promise<(ChatRoom & ChatRoomMembershipManagement) | undefined> {
+    createDirectRoom(userChatId: string): Promise<(ChatRoom & ChatRoomMembershipManagement) | undefined> {
         void userChatId;
-        throw new Error("Jazz local mode does not support direct rooms");
+        return Promise.reject(new Error("Jazz local mode does not support direct rooms"));
     }
 
     getDirectRoomFor(userChatId: string): (ChatRoom & ChatRoomMembershipManagement) | undefined {
         return this.directRoomsByUserId.get(userChatId);
     }
 
-    async searchAccessibleRooms(searchText: string): Promise<{ id: string; name: string | undefined }[]> {
+    searchAccessibleRooms(searchText: string): Promise<{ id: string; name: string | undefined }[]> {
         void searchText;
-        throw new Error("Jazz local mode does not support shared room discovery");
+        return Promise.reject(new Error("Jazz local mode does not support shared room discovery"));
     }
 
     async joinRoom(roomId: string): Promise<ChatRoom | undefined> {
@@ -168,9 +209,7 @@ export class JazzChatConnection implements ChatConnectionInterface {
 
     async destroy(): Promise<void> {
         const allRooms = [...this.roomList.values()];
-        for (const room of allRooms) {
-            await room.destroy();
-        }
+        await Promise.all(allRooms.map((room) => room.destroy()));
         this.roomList.clear();
         this.directRoomsByUserId.clear();
         this.roomsStore.set([]);
@@ -180,8 +219,8 @@ export class JazzChatConnection implements ChatConnectionInterface {
         this.connectionStatus.set("OFFLINE");
     }
 
-    async searchChatUsers(_searchText: string): Promise<{ id: string; name: string | undefined }[] | undefined> {
-        throw new Error("Jazz local chat does not support user discovery");
+    searchChatUsers(_searchText: string): Promise<{ id: string; name: string | undefined }[] | undefined> {
+        return Promise.reject(new Error("Jazz local chat does not support user discovery"));
     }
 
     initEndToEndEncryption(): Promise<void> {
@@ -192,8 +231,8 @@ export class JazzChatConnection implements ChatConnectionInterface {
         // No-op for Jazz in phase 1.
     }
 
-    async isUserExist(address: string): Promise<boolean> {
-        return this.usersById.has(address);
+    isUserExist(address: string): Promise<boolean> {
+        return Promise.resolve(this.usersById.has(address));
     }
 
     getRoomByID(roomId: string): ChatRoom {
@@ -206,6 +245,10 @@ export class JazzChatConnection implements ChatConnectionInterface {
 
     retrySendingEvents(): Promise<void> {
         return Promise.resolve();
+    }
+
+    isCurrentUserSender(chatId: string): boolean {
+        return chatId === this.currentUser.chatId || this.legacyCurrentUserIds.has(chatId);
     }
 
     getOrCreateUser(chatId: string, username: string): ChatUser {
@@ -234,12 +277,11 @@ export class JazzChatConnection implements ChatConnectionInterface {
         this.directRoomsUsers.set(directUsers);
     }
 
-    private createCurrentUser(): ChatUser {
+    private createCurrentUser(jazzAccountId: string): ChatUser {
         const localUser = localUserStore.getLocalUser();
-        const chatId = localUserStore.getChatId() ?? localUser?.uuid ?? `jazz-user-${uuidv4()}`;
         const username = localUserStore.getName() ?? localUser?.email ?? "Anonymous";
         return {
-            chatId,
+            chatId: jazzAccountId,
             uuid: localUser?.uuid,
             availabilityStatus: writable(AvailabilityStatus.ONLINE),
             username,
