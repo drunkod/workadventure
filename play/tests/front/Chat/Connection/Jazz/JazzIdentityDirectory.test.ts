@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { InstanceOfSchema } from "jazz-tools";
+import { CoPlainText, Group, co, z, type InstanceOfSchema } from "jazz-tools";
 import {
     createJazzTestAccount,
     disableJazzTestSync,
     setupJazzTestSync,
     TestJazzContextManager,
 } from "jazz-tools/testing";
+import {
+    JazzRuntime,
+    type JazzLoadedItem,
+    type JazzLoadedList,
+} from "../../../../../src/front/Chat/Connection/Jazz/JazzRuntime";
+import { createJazzSchemas, mapJazzMessageToChatMessage } from "../../../../../src/front/Chat/Connection/Jazz/schema";
 import {
     JazzLegacyPointerClaim,
     JazzRoomDirectoryEntry,
@@ -137,6 +143,125 @@ describe("Shared Jazz identity and room directory schema", () => {
         expect(reloaded.root.roomDirectory[firstWorld].roomId).toBe("co_zroom-one");
         expect(reloaded.root.roomDirectory[secondWorld].roomId).toBe("co_zroom-two");
         expect(firstWorld).not.toBe(secondWorld);
+    });
+
+    it("preserves and compares real Jazz CoPlainText values instead of treating them as empty", async () => {
+        const account = await createJazzTestAccount({
+            AccountSchema: WorkAdventureJazzAccount,
+        });
+        const { messageSchema, roomSchema } = createJazzSchemas(co as never, z as never);
+        const sourceText = CoPlainText.create("history must survive", { owner: account });
+        const sourceMessage = messageSchema.create(
+            {
+                kind: "text",
+                text: sourceText,
+                senderId: "legacy-user",
+                senderName: "Legacy User",
+                authorAccountId: account.$jazz.id,
+                createdAt: 42,
+            },
+            { owner: account }
+        ) as JazzLoadedItem;
+        const runtime = new JazzRuntime();
+        const normalize = (
+            runtime as unknown as {
+                normalizeMigratableMessage: (item: JazzLoadedItem) => {
+                    sourceMessageId: string;
+                    text: string;
+                    kind: "text" | "image";
+                    senderId: string;
+                    senderName: string;
+                    authorAccountId?: string;
+                    createdAt: number;
+                    image?: unknown;
+                    fileName?: string;
+                    sourceImageId?: string;
+                };
+            }
+        ).normalizeMigratableMessage.bind(runtime);
+        const source = normalize(sourceMessage);
+
+        expect(sourceText.toString()).toBe("history must survive");
+        expect(source.text).toBe("history must survive");
+        expect(
+            mapJazzMessageToChatMessage({
+                kind: sourceMessage.kind,
+                text: sourceMessage.text,
+            }).content.body
+        ).toBe("history must survive");
+
+        const conflictingText = CoPlainText.create("different history", { owner: account });
+        const conflictingTarget = messageSchema.create(
+            {
+                kind: "text",
+                text: conflictingText,
+                senderId: "legacy-user",
+                senderName: "Legacy User",
+                authorAccountId: account.$jazz.id,
+                createdAt: 42,
+                migrationSourceRoomId: "co_zsource-room",
+                migrationSourceMessageId: source.sourceMessageId,
+            },
+            { owner: account }
+        ) as JazzLoadedItem;
+        const matches = (
+            runtime as unknown as {
+                importedMessageMatches: (
+                    item: JazzLoadedItem,
+                    sourceRoomId: string,
+                    source: ReturnType<typeof normalize>
+                ) => boolean;
+            }
+        ).importedMessageMatches(conflictingTarget, "co_zsource-room", source);
+
+        expect(matches).toBe(false);
+
+        const sourceOwner = Group.create({ owner: account });
+        const targetOwner = Group.create({ owner: account });
+        const sourceRoom = roomSchema.create([sourceMessage], sourceOwner) as JazzLoadedList;
+        const targetRoom = roomSchema.create([], targetOwner) as JazzLoadedList;
+        Object.assign(
+            runtime as unknown as {
+                account: typeof account;
+                modules: {
+                    Group: typeof Group;
+                    CoPlainText: typeof CoPlainText;
+                };
+                messageSchema: typeof messageSchema;
+            },
+            {
+                account,
+                modules: {
+                    Group,
+                    CoPlainText,
+                },
+                messageSchema,
+            }
+        );
+        const importRoomHistory = (
+            runtime as unknown as {
+                importRoomHistory: (
+                    sourceRoomId: string,
+                    sourceRoom: JazzLoadedList,
+                    targetRoomId: string,
+                    targetRoom: JazzLoadedList
+                ) => Promise<void>;
+            }
+        ).importRoomHistory.bind(runtime);
+
+        await importRoomHistory(sourceRoom.$jazz.id, sourceRoom, targetRoom.$jazz.id, targetRoom);
+        await importRoomHistory(sourceRoom.$jazz.id, sourceRoom, targetRoom.$jazz.id, targetRoom);
+
+        expect(targetRoom).toHaveLength(1);
+        expect((targetRoom[0].text as CoPlainText).toString()).toBe("history must survive");
+        expect(targetRoom[0].migrationSourceRoomId).toBe(sourceRoom.$jazz.id);
+        expect(targetRoom[0].migrationSourceMessageId).toBe(sourceMessage.$jazz.id);
+        expect(
+            mapJazzMessageToChatMessage({
+                kind: targetRoom[0].kind,
+                text: targetRoom[0].text,
+            }).content.body
+        ).toBe("history must survive");
     });
 
     it("records migration provenance without changing the room reference", async () => {

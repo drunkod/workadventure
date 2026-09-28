@@ -1,6 +1,16 @@
+> **Archived**: 2026-09-28 14:02
+> **Related Plan**: plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
+> **Outcome**: Completed
+> **Lifecycle**: plan
+> **Parent Run ID**: run-20260928-1402
+> **Archive Projection V1**: `plans/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md` => `plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md` => `tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/contracts/20260928-1338-repair-real-jazz-text-and-resume-durability.contract.md` => `tasks/archive/contract-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md` => `tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+
 # Plan: Sprint task: repair-real-jazz-text-and-resume-durability
 
-> **Status**: Approved
+> **Status**: Archived
 > **Created**: 20260928-1338
 > **Slug**: repair-real-jazz-text-and-resume-durability
 > **Planning Source**: repo-harness-sprint
@@ -12,9 +22,9 @@
 > **Rollback Surface**: revert the repair publication commit; prior migration behavior remains isolated in the preceding publication commit.
 > **Spec**: `docs/spec.md`
 > **Research**: installed `jazz-tools` `CoPlainText` declarations plus archived local-to-shared transition artifacts
-> **Task Contract**: `tasks/contracts/20260928-1338-repair-real-jazz-text-and-resume-durability.contract.md`
-> **Task Review**: `tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md`
-> **Implementation Notes**: `tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md`
+> **Task Contract**: `tasks/archive/contract-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Task Review**: `tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Implementation Notes**: `tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
 
 ## Agentic Routing
 
@@ -81,8 +91,8 @@
 
 ## Task Breakdown
 
-- [ ] Implement loaded Jazz text extraction and strict migration use.
-- [ ] Fix chat projection to render real Jazz text.
-- [ ] Reconfirm directory and transition durability on resume.
-- [ ] Add real-Jazz and fault-injection regressions.
+- [x] Implement loaded Jazz text extraction and strict migration use.
+- [x] Fix chat projection to render real Jazz text.
+- [x] Reconfirm directory and transition durability on resume.
+- [x] Add real-Jazz and fault-injection regressions.
 - [ ] Run exact verification, semantic review/acceptance, and local integration.

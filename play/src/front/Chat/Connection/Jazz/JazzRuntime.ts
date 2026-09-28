@@ -1,4 +1,10 @@
-import { createJazzSchemas, type JazzLoadedItem, type JazzLoadedList, type JazzSchema } from "./schema";
+import {
+    createJazzSchemas,
+    readJazzTextValue,
+    type JazzLoadedItem,
+    type JazzLoadedList,
+    type JazzSchema,
+} from "./schema";
 import type * as JazzSchemasModule from "./JazzSchemas";
 import type { JazzSyncPolicy } from "./JazzSyncPolicy";
 import { jazzContextSync } from "./JazzSyncPolicy";
@@ -848,6 +854,12 @@ export class JazzRuntime {
     ): Promise<void> {
         const transition = await this.readRoomTransition(worldKey);
         if (!transition) {
+            if (directoryEntry.migrationTransitionId || directoryEntry.previousRoomId) {
+                throw new JazzWorldRoomError(
+                    "unavailable",
+                    `Jazz shared-room transition journal for ${worldKey} is unavailable`
+                );
+            }
             return;
         }
         if (
@@ -860,9 +872,8 @@ export class JazzRuntime {
                 `Jazz shared-room transition provenance for ${worldKey} does not match directory authority ${targetRoomId}`
             );
         }
-        if (transition.state !== "completed") {
-            await this.completeRoomTransition(transition);
-        }
+        await this.confirmMigratedDirectoryPersistence(worldKey, directoryEntry);
+        await this.completeRoomTransition(transition);
     }
 
     private async getOrCreateRoomTransition(input: {
@@ -1033,7 +1044,7 @@ export class JazzRuntime {
         return {
             sourceMessageId,
             kind,
-            text: this.toSafeString(item.text),
+            text: this.readRequiredJazzText(item.text, "unavailable", `source message ${sourceMessageId}`),
             senderId,
             senderName: this.toSafeString(item.senderName, senderId),
             authorAccountId: typeof item.authorAccountId === "string" ? item.authorAccountId : undefined,
@@ -1058,7 +1069,11 @@ export class JazzRuntime {
             item.migrationSourceRoomId === sourceRoomId &&
             item.migrationSourceMessageId === source.sourceMessageId &&
             kind === source.kind &&
-            this.toSafeString(item.text) === source.text &&
+            this.readRequiredJazzText(
+                item.text,
+                "conflict",
+                `target message ${item.$jazz.id} migration provenance`
+            ) === source.text &&
             this.toSafeString(item.senderId, "unknown") === source.senderId &&
             this.toSafeString(item.senderName, source.senderId) === source.senderName &&
             authorAccountId === source.authorAccountId &&
@@ -1164,7 +1179,7 @@ export class JazzRuntime {
                     `Jazz room directory for ${input.worldKey} already points to ${input.roomId} with mismatched transition provenance`
                 );
             }
-            return current;
+            return this.confirmMigratedDirectoryPersistence(input.worldKey, current);
         }
         if (current && current.roomId !== input.previousRoomId) {
             throw new JazzWorldRoomError(
@@ -1215,32 +1230,52 @@ export class JazzRuntime {
 
         await this.confirmJazzValuePersistence(canonical);
         directory.$jazz.set(input.worldKey, canonical);
+        return this.confirmMigratedDirectoryPersistence(input.worldKey, canonical);
+    }
+
+    private async confirmMigratedDirectoryPersistence(
+        worldKey: string,
+        expected: JazzDirectoryEntryLike
+    ): Promise<JazzDirectoryEntryLike> {
+        await this.confirmJazzValuePersistence(expected);
+        const directory = await this.getRoomDirectory();
         await this.confirmJazzValuePersistence(directory);
         this.assertNotDestroyed();
 
-        const readback = await this.readDirectoryEntry(input.worldKey);
-        if (!readback || readback.roomId !== input.roomId || readback.permissionModel !== "explicit-existing-v1") {
-            throw new JazzWorldRoomError(
-                "conflict",
-                `Jazz migrated directory cutover for ${input.worldKey} did not persist`
-            );
+        const readback = await this.readDirectoryEntry(worldKey);
+        if (
+            !readback ||
+            readback.$jazz.id !== expected.$jazz.id ||
+            readback.roomId !== expected.roomId ||
+            readback.permissionModel !== "explicit-existing-v1" ||
+            readback.previousRoomId !== expected.previousRoomId ||
+            readback.migrationTransitionId !== expected.migrationTransitionId
+        ) {
+            throw new JazzWorldRoomError("conflict", `Jazz migrated directory cutover for ${worldKey} did not persist`);
         }
         return readback;
     }
 
     private async completeRoomTransition(transition: JazzRoomTransitionLike): Promise<void> {
-        if (transition.state === "completed") {
-            return;
+        if (transition.state !== "completed") {
+            const now = Date.now();
+            transition.$jazz.set("state", "completed");
+            transition.$jazz.set("updatedAt", now);
+            transition.$jazz.set("completedAt", now);
         }
-        const now = Date.now();
-        transition.$jazz.set("state", "completed");
-        transition.$jazz.set("updatedAt", now);
-        transition.$jazz.set("completedAt", now);
         await this.confirmJazzValuePersistence(transition);
     }
 
     private migrationMessageKey(sourceRoomId: string, sourceMessageId: string): string {
         return `${sourceRoomId}\u0000${sourceMessageId}`;
+    }
+
+    private readRequiredJazzText(value: unknown, code: JazzWorldRoomErrorCode, context: string): string {
+        const text = readJazzTextValue(value);
+        if (text !== undefined) {
+            return text;
+        }
+        throw new JazzWorldRoomError(code, `Jazz ${context} text is unavailable or unsupported`);
     }
 
     private toSafeString(value: unknown, fallback = ""): string {

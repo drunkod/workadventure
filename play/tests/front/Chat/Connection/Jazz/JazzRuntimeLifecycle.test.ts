@@ -326,7 +326,10 @@ describe("JazzRuntime identity and room-directory lifecycle", () => {
             previousRoomId: "co_zlocal-room",
             migrationTransitionId: "co_ztransition",
             migratedAt: 2,
-            $jazz: { id: "co_zshared-directory-entry" },
+            $jazz: {
+                id: "co_zshared-directory-entry",
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
         };
         transitions[worldKey] = transition;
         const runtime = new JazzRuntime();
@@ -351,6 +354,175 @@ describe("JazzRuntime identity and room-directory lifecycle", () => {
         expect(importHistory).not.toHaveBeenCalled();
         expect(transition.$jazz.set).toHaveBeenCalledWith("state", "completed");
         expect(transition.$jazz.waitForSync).toHaveBeenCalled();
+    });
+
+    it("reconfirms directory persistence on same-runtime retry after cutover sync rejection", async () => {
+        const localEntry = {
+            roomId: "co_zlocal-room",
+            worldKey,
+            schemaVersion: 1 as const,
+            worldKeyVersion: 1 as const,
+            permissionModel: "account-owned-v1" as const,
+            createdAt: 1,
+            updatedAt: 1,
+            $jazz: { id: "co_zlocal-entry" },
+        };
+        directory[worldKey] = localEntry;
+        directory.$jazz.waitForSync.mockRejectedValueOnce(new Error("directory sync failed")).mockResolvedValue(undefined);
+
+        const transition = {
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "account-owned-v1",
+            state: "copying",
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        transition.$jazz.set.mockImplementation((key: string, value: unknown) => {
+            (transition as Record<string, unknown>)[key] = value;
+        });
+        transitions[worldKey] = transition;
+
+        const migratedEntry = {
+            $isLoaded: true,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            roomId: "co_zshared-room",
+            permissionModel: "explicit-existing-v1",
+            createdAt: 2,
+            updatedAt: 2,
+            previousRoomId: "co_zlocal-room",
+            migrationTransitionId: "co_ztransition",
+            migratedAt: 2,
+            $jazz: {
+                id: "co_zmigrated-entry",
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        vi.spyOn(JazzRoomDirectoryEntry, "getOrCreateUnique").mockResolvedValue(migratedEntry as never);
+
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const transitionRuntime = runtime as unknown as TransitionRuntimeMethods;
+        const sourceRoom = fakeRoom("co_zlocal-room") as unknown as JazzLoadedList;
+        const targetRoom = fakeRoom("co_zshared-room", {
+            getRoleOf: () => "writer",
+        }) as unknown as JazzLoadedList;
+        vi.spyOn(transitionRuntime, "loadRoom").mockImplementation((roomId: string) =>
+            Promise.resolve(roomId === "co_zlocal-room" ? sourceRoom : targetRoom)
+        );
+        vi.spyOn(transitionRuntime, "importRoomHistory").mockResolvedValue(undefined);
+
+        const request = { worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" };
+        await expect(runtime.resolveWorldRoom(request)).rejects.toThrow("directory sync failed");
+        expect(directory[worldKey]).toBe(migratedEntry);
+        expect(transition.state).toBe("copying");
+
+        await expect(runtime.resolveWorldRoom(request)).resolves.toEqual({
+            status: "available",
+            roomId: "co_zshared-room",
+            source: "directory",
+            permissionModel: "explicit-existing-v1",
+        });
+        expect(directory.$jazz.waitForSync).toHaveBeenCalledTimes(2);
+        expect(migratedEntry.$jazz.waitForSync).toHaveBeenCalledTimes(3);
+        expect(transition.$jazz.waitForSync).toHaveBeenCalledTimes(1);
+    });
+
+    it("reconfirms an in-memory completed journal on same-runtime retry after transition sync rejection", async () => {
+        const transition = {
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            worldKey,
+            sourceRoomId: "co_zlocal-room",
+            targetRoomId: "co_zshared-room",
+            sourcePermissionModel: "account-owned-v1",
+            state: "copying",
+            startedAt: 1,
+            updatedAt: 1,
+            $jazz: {
+                id: "co_ztransition",
+                set: vi.fn(),
+                waitForSync: vi.fn().mockRejectedValueOnce(new Error("transition sync failed")).mockResolvedValue(undefined),
+            },
+        };
+        transition.$jazz.set.mockImplementation((key: string, value: unknown) => {
+            (transition as Record<string, unknown>)[key] = value;
+        });
+        const migratedEntry = {
+            roomId: "co_zshared-room",
+            worldKey,
+            schemaVersion: 1,
+            worldKeyVersion: 1,
+            permissionModel: "explicit-existing-v1",
+            createdAt: 2,
+            updatedAt: 2,
+            previousRoomId: "co_zlocal-room",
+            migrationTransitionId: "co_ztransition",
+            migratedAt: 2,
+            $jazz: {
+                id: "co_zshared-directory-entry",
+                waitForSync: vi.fn().mockResolvedValue(undefined),
+            },
+        };
+        directory[worldKey] = migratedEntry;
+        transitions[worldKey] = transition;
+
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        vi.spyOn(
+            runtime as unknown as { assertRoomAvailable: (roomId: string) => Promise<void> },
+            "assertRoomAvailable"
+        ).mockResolvedValue(undefined);
+
+        const request = { worldKey, legacyStorageKey, explicitRoomId: "co_zshared-room" };
+        await expect(runtime.resolveWorldRoom(request)).rejects.toThrow("transition sync failed");
+        expect(transition.state).toBe("completed");
+
+        await expect(runtime.resolveWorldRoom(request)).resolves.toEqual({
+            status: "available",
+            roomId: "co_zshared-room",
+            source: "directory",
+            permissionModel: "explicit-existing-v1",
+        });
+        expect(transition.$jazz.waitForSync).toHaveBeenCalledTimes(2);
+        expect(migratedEntry.$jazz.waitForSync).toHaveBeenCalledTimes(2);
+        expect(directory.$jazz.waitForSync).toHaveBeenCalledTimes(2);
+    });
+
+    it("fails closed instead of importing unsupported collaborative text as empty", async () => {
+        const runtime = new JazzRuntime();
+        await runtime.init(localConfig);
+        const normalize = (
+            runtime as unknown as {
+                normalizeMigratableMessage: (item: JazzLoadedItem) => unknown;
+            }
+        ).normalizeMigratableMessage.bind(runtime);
+
+        expect(() =>
+            normalize(
+                fakeMessage("co_zunsupported-text", {
+                    kind: "text",
+                    text: { toString: () => "should not be trusted" },
+                    senderId: "legacy-user",
+                    senderName: "Legacy User",
+                    createdAt: 1,
+                })
+            )
+        ).toThrow(
+            expect.objectContaining({
+                code: "unavailable",
+            })
+        );
     });
 
     it("keeps an existing explicit authority fail-closed against a different explicit room", async () => {

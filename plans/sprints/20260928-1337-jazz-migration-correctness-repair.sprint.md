@@ -3,7 +3,7 @@
 > **Status**: Approved
 > **Slug**: jazz-migration-correctness-repair
 > **Created**: 2026-09-28 13:37
-> **Updated**: 2026-09-28 13:37
+> **Updated**: 2026-09-28 14:02
 > **Source PRD**: follow-up defect review of the completed local-to-shared Jazz transition
 > **Source Spec**: `docs/spec.md`
 > **Backlog Schema**: 2
@@ -59,9 +59,10 @@ rewriting or reopening prior acceptance history.
 
 | # | ID | Status | Task | Mode | Acceptance | Plan |
 |---|----|--------|------|------|------------|------|
-| 1 | 30a83d53f99a56e135ce9860cef69e45f50371160651e329d66ba71abb22e6a8 | [ ] | repair-real-jazz-text-and-resume-durability | contract | Real loaded `CoPlainText` survives local-to-shared migration and chat projection exactly; unsupported text fails closed; provenance detects different real text; same-runtime retries after directory or transition persistence rejection reconfirm the failed barrier before success; real-Jazz/fault-injection regressions, changed-file lint, and Play typecheck pass. | (pending) |
+| 1 | 30a83d53f99a56e135ce9860cef69e45f50371160651e329d66ba71abb22e6a8 | [x] | repair-real-jazz-text-and-resume-durability | contract | Real loaded `CoPlainText` survives local-to-shared migration and chat projection exactly; unsupported text fails closed; provenance detects different real text; same-runtime retries after directory or transition persistence rejection reconfirm the failed barrier before success; real-Jazz/fault-injection regressions, changed-file lint, and Play typecheck pass. | `plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md` |
 
 ## Execution Log
 
 | When | Task | Plan | Result |
 |------|------|------|--------|
+| 2026-09-28 14:02 | repair-real-jazz-text-and-resume-durability | `plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md` | done |

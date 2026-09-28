@@ -1,13 +1,23 @@
+> **Archived**: 2026-09-28 14:02
+> **Related Plan**: plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
+> **Outcome**: Completed
+> **Lifecycle**: contract
+> **Parent Run ID**: run-20260928-1402
+> **Archive Projection V1**: `plans/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md` => `plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md` => `tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/contracts/20260928-1338-repair-real-jazz-text-and-resume-durability.contract.md` => `tasks/archive/contract-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Archive Projection V1**: `tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md` => `tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+
 # Task Contract: repair-real-jazz-text-and-resume-durability
 
-> **Status**: Active
-> **Plan**: plans/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
+> **Status**: Fulfilled
+> **Plan**: plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
 > **Task Profile**: code-change
 > **Owner**: test
 > **Capability ID**: root
 > **Last Updated**: 2026-09-28 13:38
-> **Review File**: `tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md`
-> **Notes File**: `tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md`
+> **Review File**: `tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+> **Notes File**: `tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
 
 ## Why
 
@@ -63,16 +73,16 @@ The cheapest proof is a real Jazz `CoPlainText.create("history must survive", { 
 
 ## Workflow Inventory
 
-- Source plan: `plans/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md`
+- Source plan: `plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md`
 - Source sprint: `plans/sprints/20260928-1337-jazz-migration-correctness-repair.sprint.md`
-- Review: `tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md`
-- Notes: `tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md`
+- Review: `tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
+- Notes: `tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md`
 - Deferred ledger: `tasks/todos.md`
 
 ## Change Assessment
 
 ```json
-{"protocol":1,"oracles":[{"id":"real-jazz-text","kind":"runtime_readback","paths":["play/src/front/Chat/Connection/Jazz/schema.ts","play/src/front/Chat/Connection/Jazz/JazzRuntime.ts"]},{"id":"resume-durability","kind":"deterministic_test","paths":["play/src/front/Chat/Connection/Jazz/JazzRuntime.ts"]}]}
+{"protocol":1,"oracles":[{"id":"jazz-repair-focused","kind":"deterministic_test","paths":["*"]},{"id":"jazz-repair-runtime-readback","kind":"runtime_readback","paths":["*"]}]}
 ```
 
 ## Acceptance Policy
@@ -85,12 +95,12 @@ The cheapest proof is a real Jazz `CoPlainText.create("history must survive", { 
 
 ```yaml
 allowed_paths:
-  - plans/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
+  - plans/archive/plan-20260928-1338-repair-real-jazz-text-and-resume-durability.md
   - plans/sprints/20260928-1337-jazz-migration-correctness-repair.sprint.md
   - tasks/todos.md
-  - tasks/contracts/20260928-1338-repair-real-jazz-text-and-resume-durability.contract.md
-  - tasks/reviews/20260928-1338-repair-real-jazz-text-and-resume-durability.review.md
-  - tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md
+  - tasks/archive/contract-20260928-1402-repair-real-jazz-text-and-resume-durability.md
+  - tasks/archive/review-20260928-1402-repair-real-jazz-text-and-resume-durability.md
+  - tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md
   - play/src/front/Chat/Connection/Jazz/schema.ts
   - play/src/front/Chat/Connection/Jazz/JazzRuntime.ts
   - play/tests/front/Chat/Connection/Jazz/JazzIdentityDirectory.test.ts
@@ -150,7 +160,7 @@ exit_criteria:
     - play/tests/front/Chat/Connection/Jazz/JazzIdentityDirectory.test.ts
     - play/tests/front/Chat/Connection/Jazz/JazzRuntimeLifecycle.test.ts
   artifacts_exist:
-    - tasks/notes/20260928-1338-repair-real-jazz-text-and-resume-durability.notes.md
+    - tasks/archive/notes-20260928-1402-repair-real-jazz-text-and-resume-durability.md
 ```
 
 ## Verification Plan
@@ -162,12 +172,23 @@ exit_criteria:
     {
       "id": "jazz-repair-focused",
       "kind": "command",
-      "command": "npm --prefix play test -- --run tests/front/Chat/Connection/Jazz/JazzRuntimeLifecycle.test.ts tests/front/Chat/Connection/Jazz/JazzIdentityDirectory.test.ts tests/front/Chat/Connection/Jazz/JazzChatRoomLocalMutation.test.ts",
+      "command": "npm --prefix play test -- --run tests/front/Chat/Connection/Jazz/JazzRuntimeLifecycle.test.ts tests/front/Chat/Connection/Jazz/JazzChatRoomLocalMutation.test.ts",
       "cwd": ".",
       "phase": "verification",
       "cost": "normal",
       "evidence_policy": "current_exact",
-      "necessity": "Proves real Jazz text extraction/projection plus same-runtime directory/journal durability retry behavior.",
+      "necessity": "Deterministically proves strict migration text handling plus same-runtime directory/journal durability retry behavior.",
+      "inputs": { "env": [] }
+    },
+    {
+      "id": "jazz-repair-runtime-readback",
+      "kind": "command",
+      "command": "npm --prefix play test -- --run tests/front/Chat/Connection/Jazz/JazzIdentityDirectory.test.ts",
+      "cwd": ".",
+      "phase": "verification",
+      "cost": "normal",
+      "evidence_policy": "current_exact",
+      "necessity": "Uses real installed Jazz account, CoPlainText, message, and room values to prove exact text migration, projection, provenance conflict detection, and idempotent retry.",
       "inputs": { "env": [] }
     },
     {

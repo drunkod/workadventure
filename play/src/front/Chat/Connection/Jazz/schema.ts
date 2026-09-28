@@ -74,6 +74,51 @@ export function createJazzSchemas(co: JazzSchemaCo, z: JazzSchemaZ): { messageSc
     return { messageSchema, roomSchema };
 }
 
+type JazzLoadedPlainTextLike = {
+    $isLoaded: true;
+    $jazz: {
+        id: string;
+    };
+    toString: () => string;
+    valueOf: () => unknown;
+};
+
+export function readJazzTextValue(value: unknown): string | undefined {
+    if (typeof value === "string") {
+        return value;
+    }
+    if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+        return String(value);
+    }
+    if (!value || typeof value !== "object") {
+        return undefined;
+    }
+
+    const candidate = value as Partial<JazzLoadedPlainTextLike>;
+    const jazz = candidate.$jazz;
+    if (
+        candidate.$isLoaded !== true ||
+        !jazz ||
+        typeof jazz !== "object" ||
+        typeof jazz.id !== "string" ||
+        typeof candidate.toString !== "function" ||
+        typeof candidate.valueOf !== "function"
+    ) {
+        return undefined;
+    }
+
+    try {
+        const primitive = candidate.valueOf();
+        if (typeof primitive !== "string") {
+            return undefined;
+        }
+        const text = candidate.toString();
+        return typeof text === "string" ? text : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 type JazzToChatMessageInput = {
     kind: unknown;
     text: unknown;
@@ -84,12 +129,7 @@ export function mapJazzMessageToChatMessage(input: JazzToChatMessageInput): {
     type: ChatMessageType;
     content: ChatMessageContent;
 } {
-    const body =
-        typeof input.text === "string"
-            ? input.text
-            : typeof input.text === "number" || typeof input.text === "boolean" || typeof input.text === "bigint"
-              ? String(input.text)
-              : "";
+    const body = readJazzTextValue(input.text) ?? "";
     const isImageMessage = input.kind === "image" || (!!input.imageUrl && input.kind !== "text");
     if (isImageMessage && input.imageUrl) {
         return {
