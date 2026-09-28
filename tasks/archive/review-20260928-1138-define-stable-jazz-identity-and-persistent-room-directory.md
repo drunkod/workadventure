@@ -24,38 +24,33 @@
 
 ## Human Review Card
 
-- Verdict: pending
-- Change type: code-change | docs-only | ledger-closeout | migration | eval-only | delegated-run | frontend
-- Intended files changed:
-- Actual files changed:
-- Commands passed:
-- Residual risks:
-- Reviewer action required: inspect diff and card
-- Rollback:
+- Verdict: accepted via external review
+- Change type: code-change
+- Intended files changed: stable Jazz identity, account-private room directory, migration/fail-closed resolution, message authority, and focused regressions within the archived contract scope
+- Actual files changed: matched the receipt-bound reviewed subject and archived contract Allowed Paths
+- Commands passed: 13/13 contract criteria fulfilled; all six declared exact checks passed; final bound Codex review returned zero findings
+- Residual risks: local-to-shared room remapping intentionally fails closed when an existing account mapping conflicts with explicit shared authority; a dedicated future migration path is required
+- Reviewer action required: none; the receipt below records Codex `external_pass`
+- Rollback: revert local publication commit `fd94fc99a20b4918958408b1413f6704f67baf53` before dependent Shared Jazz work if this foundation must be withdrawn
 
 ## Mode Evidence
 
-- Selected route:
-- P1/P2/P3 evidence:
-- Root cause or plan evidence:
+- Selected route: receipt-bound external semantic review under the archived contract
+- P1/P2/P3 evidence: earlier semantic/read-only findings were corrected during implementation; final bound Codex review returned a raw empty findings list
+- Root cause or plan evidence: archived plan, contract, notes, and receipt-bound verification evidence referenced in this review
 
 ## Verification Evidence
 
-- Waza `/check` run:
-- Commands run:
-- Manual checks:
-- Supporting artifacts:
-- Implementation notes reviewed:
-- Run snapshot:
+- Waza `/check` run: not used as separate acceptance authority
+- Commands run: six declared current-exact checks through Repo Harness, including Jazz focused/regression tests, changed-file lint, Svelte compiler check, runtime readback, and Play typecheck
+- Manual checks: no standalone manual-check requirement remained outside the declared verification plan
+- Supporting artifacts: AcceptanceReceipt projection below binds exact subject `sha256:693364b07dde358d5814d1580d5dac7ebc8cc69121765a304e3c325df8d3250a` and verification evidence
+- Implementation notes reviewed: archived notes file referenced at the top of this review
+- Run snapshot: final acceptance bundle was prepared from the exact verified candidate before semantic review
 
 ## Manual Check Evidence
 
-Copy each non-built-in contract `manual_checks` requirement exactly. Check it only after
-the observation is complete and replace the placeholder with concrete command output,
-screenshot/artifact path, or reviewer observation.
-
-- [ ] Exact manual_checks requirement
-  - Evidence: concrete observation, command output, screenshot path, or reviewer note
+- No additional standalone manual-check entry remained at final acceptance. This section is not acceptance authority; use the archived contract, exact verification evidence, and typed receipt below.
 
 ## Acceptance Receipt Projection
 
@@ -74,30 +69,31 @@ screenshot/artifact path, or reviewer observation.
 
 ## Behavior Diff Notes
 
-- ...
+- Jazz account ID is the chat authorization identity; random fallback identity is removed.
+- Raw `Room.key` drives an account-private Jazz room directory with explicit legacy-pointer migration and fail-closed missing/denied/conflict behavior.
+- Local-only provisioning remains account-owned; peer/cloud modes require explicit shared-room authority.
+- Legacy self-attribution is presentation-only; edit/delete authority requires Jazz account authorship plus write-capable ownership.
+- Jazz schema construction remains behind the runtime dynamic-import boundary so disabled Jazz does not eagerly pull `jazz-tools`.
 
 ## Residual Risks / Follow-ups
 
-- ...
+- Transitioning an account from an existing local/account-owned mapping to a different explicit shared room is intentionally fail-closed. Later shared/LAN work needs a dedicated, history-preserving remap/migration path rather than silent overwrite.
+- Cross-context first-write value consensus is explicitly out of scope; this task guarantees deterministic CoValue identity and one-runtime serialization, not distributed compare-and-set.
 
 ## Scorecard
 
-| Dimension | Score | Notes |
-|-----------|-------|-------|
-| Functionality | 0/10 | |
-| Product depth | 0/10 | |
-| Design quality | 0/10 | |
-| Code quality | 0/10 | |
+- Numeric template scores were not used as acceptance authority. The typed AcceptanceReceipt and its bound exact verification evidence are authoritative.
 
 ## Failing Items
 
-- ...
+- No open acceptance blocker remained at final acceptance.
+- Historical findings were corrected or explicitly narrowed into the approved contract boundary before the final zero-finding Codex review.
 
 ## Retest Steps
 
-- Re-run:
-- Re-check:
+- Re-run the archived contract Verification Plan through Repo Harness against the integrated code if a future audit requires fresh evidence.
+- Re-check the receipt-bound Jazz identity/directory, mutation-authority, runtime-readback, lint/Svelte, and Play typecheck gates.
 
 ## Summary
 
-- ...
+- Final state: accepted via Codex external review and integrated locally. The AcceptanceReceipt projection above is authoritative for the exact subject, verification evidence, reviewer/source, and zero final findings.
