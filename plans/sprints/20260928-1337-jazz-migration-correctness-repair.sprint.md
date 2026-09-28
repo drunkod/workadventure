@@ -1,9 +1,9 @@
 # Sprint: Jazz migration correctness repair
 
-> **Status**: Approved
+> **Status**: Done
 > **Slug**: jazz-migration-correctness-repair
 > **Created**: 2026-09-28 13:37
-> **Updated**: 2026-09-28 14:02
+> **Updated**: 2026-09-28 14:06
 > **Source PRD**: follow-up defect review of the completed local-to-shared Jazz transition
 > **Source Spec**: `docs/spec.md`
 > **Backlog Schema**: 2
